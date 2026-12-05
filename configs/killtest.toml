@@ -1,0 +1,42 @@
+# Kill-test thresholds, written down before any evaluation run.
+# Committed 2026-12-06. If any number here changes after results exist, the
+# change and the reason go in the commit message.
+
+[meta]
+registered = 2026-12-06
+primary_parameter = "log10_period"
+posterior_draws = 1000
+seeds = [0, 1, 2]
+bootstrap_ci = 0.95
+
+[test_sets]
+# own simulations: sky regions never used in training (ScanBank.sky_split)
+own_sims_companion = 10000
+own_sims_no_companion = 10000
+# Epochalypse: one-companion high-SNR systems and companion-free systems,
+# split by source_id and HEALPix region, never seen in training
+epochalypse_companion = 10000
+epochalypse_no_companion = 10000
+
+[localized_class]
+# Epochalypse data: their own "period localized" flag.
+# Own sims: best circular-periodogram peak has dchi2 >= 50, its period is
+# shorter than the DR4 baseline, and no other peak outside +-5% in period
+# comes within 10 of it.
+dchi2_min = 50.0
+max_period_over_baseline = 1.0
+rival_window = 0.05
+rival_margin = 10.0
+
+[continue_if]
+# all must hold
+coverage_levels = [0.68, 0.95]
+coverage_max_abs_error = 0.05
+period_within_20pct_localized_min = 0.88
+beyond_baseline_coverage_95_min = 0.85
+seconds_per_source_max = 3.6   # Kaggle T4, batched, features + flow + 9x9 solves
+
+[abandon_if]
+# either one is enough
+coverage_max_abs_error_after_one_revision = 0.10
+localized_deficit_vs_periodogram = 0.05
