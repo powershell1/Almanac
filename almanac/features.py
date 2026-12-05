@@ -49,7 +49,6 @@ class Featurizer:
         self.periods = periodogram.search_grid(
             p_min=c.p_min_days, oversample=c.oversample, long_max_factor=c.long_max_factor, dtype=dtype, device=device
         )
-        self.n_short = int((self.periods <= DR4_BASELINE_DAYS / 2).sum())
         lo = math.log10(c.p_min_days)
         hi = math.log10(c.long_max_factor * DR4_BASELINE_DAYS) + 1e-6
         self.edges = torch.linspace(lo, hi, c.n_bins + 1, dtype=dtype, device=device)
@@ -78,10 +77,7 @@ class Featurizer:
             dim=-1,
         ) * m.unsqueeze(-1)
 
-        d_short = periodogram.fast_circular_periodogram(pj, self.periods[: self.n_short], chunk=4 * self.cfg.chunk)
-        d_long = periodogram.circular_periodogram(t, psi, f, w, sigma, mask, self.periods[self.n_short :],
-                                                  chunk=self.cfg.chunk, projector=pj)
-        d = torch.cat([d_short, d_long], 1).clamp_min(0)
+        d = periodogram.periodogram(pj, self.periods, chunk=self.cfg.chunk).clamp_min(0)
         pooled = periodogram.pooled_features(d, self.periods, self.edges)
         best = d.max(-1).values
         rel = torch.expm1(pooled[..., 0]) / best.clamp_min(1e-6).unsqueeze(-1)

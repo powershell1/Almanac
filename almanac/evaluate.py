@@ -17,7 +17,6 @@ import time
 import torch
 
 from . import calibration, periodogram, posterior
-from .features import Featurizer
 from .orbit import DR4_BASELINE_DAYS
 from .train import Simulator, load_model
 
@@ -50,7 +49,6 @@ def run(ckpt, thresholds, n_companion=10000, n_none=10000, n_draws=1000, seed=0,
     th = tomllib.load(open(thresholds, "rb"))
     loc_cfg = {k: v for k, v in th["localized_class"].items()}
     sim = Simulator(cfg, device)
-    fine = Featurizer(cfg.features, device=device)
     fine_periods = periodogram.search_grid(oversample=5.0, dtype=torch.float32, device=device)
     gen = torch.Generator(device=device).manual_seed(10_000 + seed)
     gen_lin = torch.Generator(device=device).manual_seed(20_000 + seed)
@@ -76,7 +74,7 @@ def run(ckpt, thresholds, n_companion=10000, n_none=10000, n_draws=1000, seed=0,
         seconds += time.time() - t0
         n_timed += len(sel)
 
-        d = periodogram.circular_periodogram(*data, fine_periods, chunk=64).clamp_min(0)
+        d = periodogram.periodogram(periodogram.Projector(*data), fine_periods).clamp_min(0)
         loc, p_best = localized_mask(d, fine_periods, **loc_cfg)
         has = b.has_companion[sel]
         keep["logp"].append(post["log10_period"].float().cpu())

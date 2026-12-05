@@ -163,6 +163,18 @@ def fast_circular_periodogram(pj: Projector, periods, chunk=256):
     return torch.cat(out, 1)
 
 
+def periodogram(pj: Projector, periods, chunk=64):
+    """dchi2 over any period list: matmul route below baseline/2, projection above."""
+    short = periods <= DR4_BASELINE_DAYS / 2
+    out = torch.empty(pj.resid.shape[0], len(periods), dtype=pj.resid.dtype, device=pj.resid.device)
+    if bool(short.any()):
+        out[:, short] = fast_circular_periodogram(pj, periods[short], chunk=4 * chunk)
+    if bool((~short).any()):
+        long = periods[~short]
+        out[:, ~short] = torch.cat([pj.dchi2(pj.circular_columns(long[k : k + chunk])) for k in range(0, len(long), chunk)], 1)
+    return out
+
+
 def search_grid(p_min=1.5, baseline_days=DR4_BASELINE_DAYS, oversample=3.0, n_long=48, long_max_factor=30.0,
                 dtype=torch.float64, device="cpu"):
     """Trial periods: uniform in frequency below baseline/2, log-uniform above.

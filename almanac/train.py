@@ -245,8 +245,10 @@ def main(argv=None):
     ap.add_argument("--device")
     ap.add_argument("--steps", type=int)
     ap.add_argument("--batch-size", type=int, dest="batch_size")
+    ap.add_argument("--seed", type=int)
+    ap.add_argument("--max-minutes", type=float, dest="max_minutes")
     a = ap.parse_args(argv)
-    cfg = load_config(a.config, steps=a.steps, batch_size=a.batch_size)
+    cfg = load_config(a.config, steps=a.steps, batch_size=a.batch_size, seed=a.seed, max_minutes=a.max_minutes)
     train(cfg, a.out, a.device)
 
 
