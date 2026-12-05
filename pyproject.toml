@@ -16,7 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 data = ["astropy", "healpy"]
-test = ["pytest", "scipy"]
+test = ["pytest", "scipy", "pandas", "pyarrow"]
+check = ["kepmodel"]
 
 [tool.setuptools.packages.find]
 include = ["almanac*"]
