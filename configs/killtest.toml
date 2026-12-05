@@ -13,9 +13,15 @@ bootstrap_ci = 0.95
 # own simulations: sky regions never used in training (ScanBank.sky_split)
 own_sims_companion = 10000
 own_sims_no_companion = 10000
-# Epochalypse: one-companion high-SNR systems and companion-free systems,
-# split by source_id and HEALPix region, never seen in training
-epochalypse_companion = 10000
+# Epochalypse, split by source_id and HEALPix region, never seen in training.
+# Amended 2026-12-06, before any Epochalypse evaluation: their high-SNR flag
+# is a cut on the injected truth (SNR_tot >= 5 for every companion), and a cut
+# on the truth biases coverage even for an exact posterior. So the coverage
+# thresholds are judged on a random draw from the unselected one-companion
+# population. The high-SNR subset is used for the accuracy thresholds and its
+# coverage is reported, not judged.
+epochalypse_companion_random = 10000
+epochalypse_companion_high_snr = 10000
 epochalypse_no_companion = 10000
 
 [localized_class]
