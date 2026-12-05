@@ -1,10 +1,13 @@
 """Draw stars, companions and noisy epoch astrometry, all on one device.
 
-The default prior copies what Epochalypse (Yahalomi et al. 2026) describes:
-companion masses log-uniform from one Mars mass to 80 Jupiter masses and
-separations log-uniform from 0.03 to 100 au. Host stars here are synthetic
-(an IMF-weighted mass, a volume-uniform distance, an approximate main-sequence
-M_G); swap in a real host table when there is one.
+The default prior copies the Epochalypse generator (Yahalomi et al. 2026,
+src/epochalypse/planets.py): companion mass log-uniform from one Mars mass to
+80 Jupiter masses, separation log-uniform from 0.03 to 100 au, eccentricity
+uniform on [0, 0.99), isotropic orientation, uniform mean anomaly. Matching it
+matters: coverage measured on Epochalypse only means something if the network
+was trained under the same prior. Host stars here are synthetic (an
+IMF-weighted mass, a volume-uniform distance out to 500 pc, an approximate
+main-sequence M_G); Epochalypse uses real main-sequence stars within 500 pc.
 
 Noise comes from a mixture on purpose. The reported sigma is always the
 nominal one, while the noise actually added is sometimes inflated, jittered,
@@ -57,10 +60,11 @@ class PriorConfig:
     a_range_au: tuple = (0.03, 100.0)
     host_mass_range: tuple = (0.1, 1.4)
     imf_slopes: tuple = (0.3, 1.3)  # dN/dM ~ M^-alpha below / above 0.5 Msun
-    dist_range_pc: tuple = (5.0, 250.0)
+    dist_range_pc: tuple = (5.0, 500.0)
     g_max: float = 20.0
-    ecc_beta: tuple = (0.867, 3.03)  # Kipping 2013
-    ecc_max: float = 0.95
+    ecc_law: str = "uniform"  # or "kipping": Beta(0.867, 3.03), Kipping 2013
+    ecc_range: tuple = (0.0, 0.99)
+    ecc_beta: tuple = (0.867, 3.03)
 
 
 @dataclass
@@ -213,7 +217,14 @@ def simulate(n, bank: TorchScanBank, prior: PriorConfig | None = None, noise: No
     a_au = _log_uniform(n, *prior.a_range_au, g, dev, dtype)
     # Kepler's law in float64: periods span six decades
     P = orbit.period_from_sma(a_au.double(), (m_host + m_c).double()).to(dtype)
-    ecc = _beta(n, *prior.ecc_beta, g, dev, dtype).clamp(1e-4, prior.ecc_max)
+    if prior.ecc_law == "uniform":
+        e0, e1 = prior.ecc_range
+        ecc = e0 + (e1 - e0) * torch.rand(n, generator=g, device=dev, dtype=dtype)
+    elif prior.ecc_law == "kipping":
+        ecc = _beta(n, *prior.ecc_beta, g, dev, dtype).clamp(max=prior.ecc_range[1])
+    else:
+        raise ValueError(prior.ecc_law)
+    ecc = ecc.clamp(1e-4, 0.99)
     phi_p = 2 * math.pi * torch.rand(n, generator=g, device=dev, dtype=dtype)
     a0 = a_au * m_c / (m_host + m_c) * plx
     omega = 2 * math.pi * torch.rand(n, generator=g, device=dev, dtype=dtype)
