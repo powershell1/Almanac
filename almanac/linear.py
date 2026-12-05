@@ -26,7 +26,7 @@ class LinearFit:
 
     def covariance(self) -> torch.Tensor:
         eye = torch.eye(self.chol.shape[-1], dtype=self.chol.dtype, device=self.chol.device)
-        return torch.cholesky_solve(eye.expand_as(self.chol), self.chol)
+        return chol_solve(eye.expand_as(self.chol), self.chol)
 
     def sample(self, n: int | None = None, generator: torch.Generator | None = None) -> torch.Tensor:
         """Draw beta from its conditional Gaussian. Shape (n, ..., 9) or (..., 9)."""
@@ -38,6 +38,16 @@ class LinearFit:
             self.chol.transpose(-1, -2).expand(*shape[:-1], k, k), z.unsqueeze(-1), upper=True
         )
         return self.mean + x.squeeze(-1)
+
+
+def chol_solve(B, L):
+    """Solve (L L^T) X = B with two triangular solves.
+
+    Same thing torch.cholesky_solve does, but the Kaggle torch build (2.11,
+    CUDA 13) ships no T4 kernel for cholesky_solve, while trsm works fine.
+    """
+    Y = torch.linalg.solve_triangular(L, B, upper=False)
+    return torch.linalg.solve_triangular(L.transpose(-1, -2), Y, upper=True)
 
 
 def _whiten(A, w, sigma, mask):
@@ -70,7 +80,7 @@ def fit(A, w, sigma, mask=None, prior_var=None) -> LinearFit:
         # nearly singular design (e.g. P far beyond the baseline): add a tiny ridge
         ridge = 1e-9 * Mtx.diagonal(dim1=-2, dim2=-1).mean(-1, keepdim=True).clamp_min(1e-30)
         L = torch.linalg.cholesky(Mtx + torch.diag_embed(ridge.expand(*Mtx.shape[:-1])))
-    mean = torch.cholesky_solve(b.unsqueeze(-1), L).squeeze(-1)
+    mean = chol_solve(b.unsqueeze(-1), L).squeeze(-1)
 
     ww2 = (ww * ww).sum(-1)
     resid = ww - (Aw @ mean.unsqueeze(-1)).squeeze(-1)
