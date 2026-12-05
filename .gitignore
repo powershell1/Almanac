@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# data and run outputs stay out of git
+data/
+runs/
+*.npz
+*.pt
+*.parquet
