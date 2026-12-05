@@ -1,0 +1,27 @@
+# Kill-test training run on one Kaggle T4. Sims are generated on the GPU each
+# step, so steps * batch_size is the number of systems seen.
+banks = ["data/nsl_nside16.npz"]
+bank_weights = [1.0]
+batch_size = 512
+steps = 40000
+lr = 3e-4
+warmup = 1000
+val_size = 4096
+val_every = 1000
+ckpt_minutes = 30
+max_minutes = 600
+
+[model]
+encoder = "transformer"
+d_model = 192
+n_layers = 4
+n_heads = 4
+ctx_dim = 256
+flow_transforms = 6
+flow_hidden = 256
+flow_bins = 16
+vm_components = 8
+
+[features]
+n_bins = 256
+oversample = 3.0

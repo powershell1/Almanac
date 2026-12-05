@@ -6,7 +6,14 @@ import torch
 
 from almanac import kepler, linear, orbit
 
-torch.set_default_dtype(torch.float64)
+
+
+@pytest.fixture(autouse=True)
+def float64():
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    yield
+    torch.set_default_dtype(old)
 
 
 def test_kepler_converges_up_to_high_e():

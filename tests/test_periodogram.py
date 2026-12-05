@@ -7,7 +7,14 @@ import torch
 from almanac import linear, orbit, periodogram
 from almanac.scanlaw import ScanBank
 
-torch.set_default_dtype(torch.float64)
+
+
+@pytest.fixture(autouse=True)
+def float64():
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    yield
+    torch.set_default_dtype(old)
 
 
 @pytest.fixture(scope="module")

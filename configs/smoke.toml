@@ -1,0 +1,24 @@
+# A few hundred CPU steps to check that the loss goes down. Not a real run.
+banks = ["data/nsl_nside8.npz"]
+batch_size = 64
+steps = 300
+warmup = 50
+val_size = 256
+val_every = 100
+log_every = 25
+amp = false
+
+[model]
+d_model = 64
+n_layers = 2
+n_heads = 4
+pgram_bins = 128
+ctx_dim = 128
+flow_transforms = 3
+flow_hidden = 128
+flow_bins = 8
+vm_components = 4
+
+[features]
+n_bins = 128
+oversample = 1.5
