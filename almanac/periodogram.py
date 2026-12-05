@@ -32,11 +32,19 @@ class Projector:
         self.t, self.psi = t, psi
         self.sin_psi, self.cos_psi = torch.sin(psi), torch.cos(psi)
         A5 = astrometric_columns(t, psi, plx_factor) * self.inv.unsqueeze(-1)
-        self.Q, _ = torch.linalg.qr(A5)  # (B, N, 5)
+        self.Q, self.R = torch.linalg.qr(A5)  # (B, N, 5), (B, 5, 5)
         ww = torch.where(mask.bool(), w, torch.zeros_like(w)) * self.inv
-        self.resid = ww - self.project(ww.unsqueeze(-1)).squeeze(-1)
+        self.qty = (self.Q.transpose(-1, -2) @ ww.unsqueeze(-1)).squeeze(-1)
+        self.resid = ww - (self.Q @ self.qty.unsqueeze(-1)).squeeze(-1)
         self.chi2_single = (self.resid**2).sum(-1)
         self.n = m.sum(-1)
+
+    def single_star_solution(self):
+        """Best-fit 5 parameters and their formal variances (unit-weight, not rescaled)."""
+        beta = torch.linalg.solve_triangular(self.R, self.qty.unsqueeze(-1), upper=True).squeeze(-1)
+        eye = torch.eye(5, dtype=self.R.dtype, device=self.R.device).expand_as(self.R)
+        Rinv = torch.linalg.solve_triangular(self.R, eye, upper=True)
+        return beta, (Rinv * Rinv).sum(-1)
 
     def project(self, D):
         """Component of whitened columns D (B, ..., N, k) in the single-star span."""
