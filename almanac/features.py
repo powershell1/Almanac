@@ -54,7 +54,12 @@ class Featurizer:
         self.edges = torch.linspace(lo, hi, c.n_bins + 1, dtype=dtype, device=device)
 
     @torch.no_grad()
-    def __call__(self, t, psi, f, w, sigma, mask):
+    def __call__(self, t, psi, f, w, sigma, mask, max_batch=1024):
+        if t.shape[0] > max_batch:
+            # the periodogram temporaries scale like B x periods x epochs; keep them bounded
+            parts = [self(*(x[i : i + max_batch] for x in (t, psi, f, w, sigma, mask)))
+                     for i in range(0, t.shape[0], max_batch)]
+            return {k: torch.cat([p[k] for p in parts]) for k in parts[0]}
         mask = mask.bool()
         pj = periodogram.Projector(t, psi, f, w, sigma, mask)
         m = mask.to(t.dtype)
