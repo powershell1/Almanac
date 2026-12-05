@@ -1,0 +1,90 @@
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+from almanac import epochalypse, simulate
+from almanac.orbit import DAYS_PER_YEAR, DR4_REF_JD
+from almanac.scanlaw import ScanBank
+
+
+@pytest.fixture(scope="module")
+def fake_catalog(tmp_path_factory):
+    """Our own sims written out in the Epochalypse schema."""
+    root = tmp_path_factory.mktemp("epochalypse")
+    bank = ScanBank.from_nsl(nside=2, seed=0).to_torch()
+    b = simulate.simulate(12, bank, prior=simulate.PriorConfig(p_companion=1.0), generator=torch.Generator().manual_seed(0),
+                          dtype=torch.float64)
+    rows, truth = [], []
+    for i in range(12):
+        sid = f"1_companion_{1000 + i}"
+        m = b.mask[i]
+        rows.append(pd.DataFrame(dict(
+            system_id=sid, obs_time_tcb=b.t[i][m].numpy() * DAYS_PER_YEAR + DR4_REF_JD,
+            centroid_pos_al=b.w[i][m].numpy(), centroid_pos_error_al=b.sigma[i][m].numpy(),
+            parallax_factor_al=b.f[i][m].numpy(), scan_pos_angle=b.psi[i][m].numpy())).iloc[::-1])
+        truth.append(dict(system_id=sid, n_planets=1, period_1=10 ** b.log10_period[i].item() / DAYS_PER_YEAR,
+                          ecc_1=b.ecc[i].item(), M_anom_1=math.degrees(-b.phi_p[i].item()) % 360.0,
+                          snr_total_1=float(i)))
+    d = root / "data" / "simulated_astrometry" / "1_companion"
+    d.mkdir(parents=True)
+    pd.concat(rows[:6]).to_parquet(d / "shard_000.parquet")
+    pd.concat(rows[6:]).to_parquet(d / "shard_001.parquet")
+    pd.DataFrame(truth).to_parquet(root / "data" / "injected_solutions_1_companion.parquet")
+    # a companion-free population built from the same cadences
+    d0 = root / "data" / "simulated_astrometry" / "0_companion"
+    d0.mkdir(parents=True)
+    zero = pd.concat(rows[:4]).assign(system_id=lambda x: x["system_id"].str.replace("1_companion", "0_companion"))
+    zero.to_parquet(d0 / "shard_000.parquet")
+    pd.DataFrame(dict(system_id=zero["system_id"].unique(), n_planets=0)).to_parquet(
+        root / "data" / "injected_solutions_0_companion.parquet")
+    return root, b
+
+
+def test_round_trip(fake_catalog):
+    root, b = fake_catalog
+    tr = epochalypse.truths(root / "data" / "injected_solutions_1_companion.parquet")
+    files = epochalypse.epoch_files(root, "1_companion")
+    ids = list(tr["system_id"][::-1])  # any order we like
+    ep = epochalypse.load_epochs(files, system_ids=ids)
+    t, psi, f, w, sigma, mask = epochalypse.to_batch(ep, ids, dtype=torch.float64)
+    for j, sid in enumerate(ids):
+        i = int(sid.split("_")[-1]) - 1000
+        assert torch.allclose(w[j][mask[j]], b.w[i][b.mask[i]])
+        assert torch.allclose(t[j][mask[j]], b.t[i][b.mask[i]], atol=1e-9)
+    logp, e, phi = epochalypse.orbit_truth(tr)
+    assert np.allclose(logp, b.log10_period.numpy())
+    assert np.allclose(np.cos(phi - b.phi_p.numpy()), 1.0)
+
+
+def test_high_snr_rule(fake_catalog):
+    root, _ = fake_catalog
+    tr = epochalypse.truths(root / "data" / "injected_solutions_1_companion.parquet")
+    assert epochalypse.high_snr(tr).sum() == 7  # snr_total 5..11
+
+
+def test_healpix_from_source_id():
+    # level-12 nested index sits in the top bits of the source_id
+    sid = np.array([5484066448309985152, 4472832130942575872])
+    assert (epochalypse.healpix_region(sid, 12) == sid // 2**35).all()
+    assert (epochalypse.healpix_region(sid, 0) < 12).all()
+
+
+def test_evaluate_runs_on_epochalypse_layout(fake_catalog, tmp_path):
+    from almanac import evaluate, network, train
+
+    root, _ = fake_catalog
+    cfg = train.TrainConfig()
+    cfg.model = network.ModelConfig(d_model=16, n_layers=1, n_heads=2, pgram_bins=32, ctx_dim=16, flow_transforms=1,
+                                    flow_hidden=16, flow_bins=4, vm_components=2)
+    cfg.features.n_bins = 32
+    cfg.features.oversample = 1.0
+    model = network.OrbitNet(cfg.model)
+    opt = torch.optim.AdamW(model.parameters())
+    train.save(tmp_path / "m.pt", model, opt, 0, cfg)
+    out = evaluate.run_epochalypse(tmp_path / "m.pt", root, "configs/killtest.toml", n_companion=12, n_none=4,
+                                   n_draws=20, device="cpu", chunk=5)
+    assert out["n_companion"] == 12 and out["n_none"] == 4
+    assert 0.0 <= out["killtest"]["coverage"][0.95] <= 1.0

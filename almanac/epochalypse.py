@@ -1,0 +1,98 @@
+"""Epochalypse (Yahalomi et al. 2026) catalog -> padded batches + truths.
+
+Layout after their catalog/download_catalog.sh:
+
+    data/injected_solutions_<pop>.parquet          one row per system
+    data/simulated_astrometry/<pop>/*.parquet      one row per FOV transit
+
+Conventions, checked against their src/epochalypse/astrometry.py:
+* times are TCB JD; their reference epoch is JD 2457936.875, same as ours
+* w = (ra terms) sin(psi) + (dec terms) cos(psi), same as ours
+* period_k is in years, M_anom_k is the mean anomaly at the reference epoch
+  in degrees, so our phi_p = -M_anom (mod 2 pi)
+Orientation angles follow jaxoplanet's sky convention, which differs from
+gaiamock's; nothing here compares orientations, only P, e and phi_p, which
+are physical.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .orbit import DAYS_PER_YEAR, DR4_REF_JD
+
+EPOCH_COLUMNS = ["system_id", "obs_time_tcb", "centroid_pos_al", "centroid_pos_error_al", "parallax_factor_al",
+                 "scan_pos_angle"]
+
+
+def truths(path, columns=None):
+    import pandas as pd
+
+    return pd.read_parquet(path, columns=columns)
+
+
+def high_snr(truth, floor=5.0):
+    """Their high-SNR rule: every injected companion has snr_total >= floor."""
+    n = truth["n_planets"].to_numpy()
+    ok = np.ones(len(truth), dtype=bool)
+    for k in (1, 2):
+        col = f"snr_total_{k}"
+        if col in truth:
+            v = truth[col].to_numpy(dtype=float)
+            ok &= (n < k) | (v >= floor)
+    return ok & (n > 0)
+
+
+def orbit_truth(truth, k=1):
+    """(log10 P [days], e, phi_p) of companion k, in our conventions."""
+    P_days = truth[f"period_{k}"].to_numpy(dtype=float) * DAYS_PER_YEAR
+    e = truth[f"ecc_{k}"].to_numpy(dtype=float).copy()
+    phi = np.remainder(-np.radians(truth[f"M_anom_{k}"].to_numpy(dtype=float)), 2 * math.pi)
+    return np.log10(P_days), e, phi
+
+
+def healpix_region(source_id, level=3):
+    """Nested HEALPix index at `level` straight from a Gaia source_id (level 12 lives in bits 35+)."""
+    sid = np.asarray(source_id, dtype=np.int64)
+    return (sid // 2**35) // 4 ** (12 - level)
+
+
+def load_epochs(files, system_ids=None):
+    """Concatenate epoch shards, optionally keeping only some systems."""
+    import pyarrow.dataset as ds
+
+    dataset = ds.dataset([str(f) for f in files], format="parquet")
+    filt = None
+    if system_ids is not None:
+        filt = ds.field("system_id").isin(list(system_ids))
+    return dataset.to_table(columns=EPOCH_COLUMNS, filter=filt).to_pandas()
+
+
+def to_batch(epochs, system_ids, device="cpu", dtype=torch.float32):
+    """Padded tensors in `system_ids` order: (t, psi, f, w, sigma, mask)."""
+    epochs = epochs.sort_values(["system_id", "obs_time_tcb"])
+    groups = dict(tuple(epochs.groupby("system_id", sort=False)))
+    rows = [groups[s] for s in system_ids]
+    L = max(len(r) for r in rows)
+    B = len(rows)
+    out = {k: np.zeros((B, L)) for k in ("t", "psi", "f", "w", "sigma")}
+    mask = np.zeros((B, L), dtype=bool)
+    for i, r in enumerate(rows):
+        n = len(r)
+        out["t"][i, :n] = (r["obs_time_tcb"].to_numpy() - DR4_REF_JD) / DAYS_PER_YEAR
+        out["psi"][i, :n] = r["scan_pos_angle"].to_numpy()
+        out["f"][i, :n] = r["parallax_factor_al"].to_numpy()
+        out["w"][i, :n] = r["centroid_pos_al"].to_numpy()
+        out["sigma"][i, :n] = r["centroid_pos_error_al"].to_numpy()
+        out["sigma"][i, n:] = 1.0
+        mask[i, :n] = True
+    tens = [torch.as_tensor(out[k], dtype=dtype, device=device) for k in ("t", "psi", "f", "w", "sigma")]
+    return (*tens, torch.as_tensor(mask, device=device))
+
+
+def epoch_files(root, population):
+    return sorted(Path(root, "data", "simulated_astrometry", population).glob("*.parquet"))
