@@ -86,3 +86,17 @@ def test_pooled_features_keep_the_peak():
     assert torch.isclose(feat[0, b, 0], torch.log1p(torch.tensor(400.0)))
     assert feat.shape == (2, 100, 2)
     assert torch.isfinite(feat).all()
+
+
+def test_fast_periodogram_matches_projection(bank):
+    g = torch.Generator().manual_seed(4)
+    t, psi, f, mask, _ = bank.draw(6, generator=g)
+    t, psi, f = t.double(), psi.double(), f.double()
+    sigma = 0.05 + 0.1 * torch.rand(t.shape, generator=g)
+    w = 0.3 * torch.sin(2 * math.pi * 365.25 * t / 77.0) * torch.sin(psi) + sigma * torch.randn(t.shape, generator=g)
+    pj = periodogram.Projector(t, psi, f, w, sigma, mask)
+    periods = periodogram.search_grid(oversample=1.0)
+    periods = periods[periods < orbit.DR4_BASELINE_DAYS / 2]
+    ref = periodogram.circular_periodogram(t, psi, f, w, sigma, mask, periods, projector=pj)
+    fast = periodogram.fast_circular_periodogram(pj, periods, chunk=100)
+    assert torch.allclose(fast, ref, rtol=1e-8, atol=1e-8)

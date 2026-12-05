@@ -90,6 +90,79 @@ def circular_periodogram(t, psi, plx_factor, w, sigma, mask, periods, chunk=128,
     return torch.cat(out, dim=1)
 
 
+def _quad_form_4x4(G, c):
+    """c^T G^-1 c for SPD 4x4 G, by an unrolled Cholesky.
+
+    Millions of tiny systems per batch; elementwise ops on (B, K) tensors beat
+    any batched solver call by a mile.
+    """
+    eps = 1e-6 * (G[..., 0, 0] + G[..., 1, 1] + G[..., 2, 2] + G[..., 3, 3]).clamp_min(1e-30) / 4
+    g = lambda i, j: G[..., i, j]
+    sq = lambda x: torch.sqrt(x.clamp_min(0) + eps)
+    l00 = sq(g(0, 0))
+    l10, l20, l30 = g(1, 0) / l00, g(2, 0) / l00, g(3, 0) / l00
+    l11 = sq(g(1, 1) - l10 * l10)
+    l21 = (g(2, 1) - l20 * l10) / l11
+    l31 = (g(3, 1) - l30 * l10) / l11
+    l22 = sq(g(2, 2) - l20 * l20 - l21 * l21)
+    l32 = (g(3, 2) - l30 * l20 - l31 * l21) / l22
+    l33 = sq(g(3, 3) - l30 * l30 - l31 * l31 - l32 * l32)
+    y0 = c[..., 0] / l00
+    y1 = (c[..., 1] - l10 * y0) / l11
+    y2 = (c[..., 2] - l20 * y0 - l21 * y1) / l22
+    y3 = (c[..., 3] - l30 * y0 - l31 * y1 - l32 * y2) / l33
+    return y0 * y0 + y1 * y1 + y2 * y2 + y3 * y3
+
+
+def fast_circular_periodogram(pj: Projector, periods, chunk=256):
+    """Same dchi2 as circular_periodogram, but as a few batched matmuls.
+
+    Every entry of D^T D, Q^T D and D^T r is a weighted sum over epochs of
+    cos(wt) or sin(wt) (or their double angles), so it is one (K x N) @ (N x m)
+    product per star instead of materialising the (K, N, 4) design blocks.
+    Then G_p = D^T D - (Q^T D)^T (Q^T D) and dchi2 = c^T G_p^-1 c.
+
+    The subtraction loses digits when the trial columns sit almost inside the
+    single-star span, i.e. at periods well past the baseline, so use this for
+    P < baseline / 2 and the explicit projection above that.
+    """
+    inv, sp, cp, r = pj.inv, pj.sin_psi, pj.cos_psi, pj.resid
+    U = pj.Q * (inv * sp).unsqueeze(-1)
+    V = pj.Q * (inv * cp).unsqueeze(-1)
+    W1 = torch.cat([U, V, (inv * sp * r).unsqueeze(-1), (inv * cp * r).unsqueeze(-1)], -1)  # (B, N, 12)
+    i2 = inv * inv
+    W2 = torch.stack([i2 * sp * sp, i2 * cp * cp, i2 * sp * cp], -1)  # (B, N, 3)
+    tot = W2.sum(1).unsqueeze(1)  # (B, 1, 3)
+    out = []
+    for k in range(0, len(periods), chunk):
+        ph = (2 * math.pi * DAYS_PER_YEAR) * pj.t.unsqueeze(1) / periods[k : k + chunk].view(1, -1, 1)
+        C, S = torch.cos(ph), torch.sin(ph)
+        mc, ms = C @ W1, S @ W1  # (B, K, 12)
+        m2c, m2s = (2 * C * C - 1) @ W2, (2 * C * S) @ W2  # (B, K, 3)
+        pp, cc, pc = 0, 1, 2
+        h = lambda m, i: 0.5 * m[..., i]
+        g00 = h(tot, pp) + h(m2c, pp)
+        g11 = h(tot, pp) - h(m2c, pp)
+        g01 = h(m2s, pp)
+        g22 = h(tot, cc) + h(m2c, cc)
+        g33 = h(tot, cc) - h(m2c, cc)
+        g23 = h(m2s, cc)
+        g02 = h(tot, pc) + h(m2c, pc)
+        g13 = h(tot, pc) - h(m2c, pc)
+        g03 = g12 = h(m2s, pc)
+        G = torch.stack([
+            torch.stack([g00, g01, g02, g03], -1),
+            torch.stack([g01, g11, g12, g13], -1),
+            torch.stack([g02, g12, g22, g23], -1),
+            torch.stack([g03, g13, g23, g33], -1),
+        ], -2)
+        QD = torch.stack([mc[..., 0:5], ms[..., 0:5], mc[..., 5:10], ms[..., 5:10]], -1)  # (B, K, 5, 4)
+        G = G - QD.transpose(-1, -2) @ QD
+        cvec = torch.stack([mc[..., 10], ms[..., 10], mc[..., 11], ms[..., 11]], -1)
+        out.append(_quad_form_4x4(G, cvec))
+    return torch.cat(out, 1)
+
+
 def search_grid(p_min=1.5, baseline_days=DR4_BASELINE_DAYS, oversample=3.0, n_long=48, long_max_factor=30.0,
                 dtype=torch.float64, device="cpu"):
     """Trial periods: uniform in frequency below baseline/2, log-uniform above.
