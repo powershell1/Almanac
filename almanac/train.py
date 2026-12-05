@@ -15,6 +15,7 @@ import dataclasses
 import json
 import math
 import time
+import warnings
 from pathlib import Path
 
 import torch
@@ -57,6 +58,10 @@ class TrainConfig:
 
 def _fill(dc, d):
     for k, v in d.items():
+        if not hasattr(dc, k):
+            # an older checkpoint can carry fields that no longer exist; say so, don't die
+            warnings.warn(f"ignoring unknown config field {type(dc).__name__}.{k}={v!r}")
+            continue
         cur = getattr(dc, k)
         if dataclasses.is_dataclass(cur):
             _fill(cur, v)
