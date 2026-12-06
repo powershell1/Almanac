@@ -42,9 +42,11 @@ epochalypse_localized_pool_max = 400000
 # than the DR4 baseline, and no other peak outside +-5% in period comes within
 # 10 of it.
 #
-# Revision 1, 2026-12-06: the one revision the kill test allows. Registered
-# after the own-sim numbers for the version #2 checkpoints were read, and
-# before anything was rescored.
+# Revision 1 of this rule, 2026-12-06. Registered after the own-sim numbers
+# for the version #2 checkpoints were read, and before anything was rescored.
+# (Corrected wording: the plan's single allowed revision is an architecture
+# revision, tied to the coverage abandon test. That one is
+# configs/killtest_v3_train.toml, not this rule change.)
 # Why: the original detection test was dchi2 >= 50 on the reported sigma. Under
 # the noise mixture most of what passed was junk: ~76% were outlier sims,
 # ~79% had a true orbit dchi2 below 25, and nothing can recover their period.
