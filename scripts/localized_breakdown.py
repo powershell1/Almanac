@@ -69,6 +69,8 @@ def main():
     ap.add_argument("--batch", type=int, default=1024)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device")
+    ap.add_argument("--threshold", type=float, help="skip the null-sim calibration, use this threshold")
+    ap.add_argument("--n-null", type=int, help="null systems for the threshold (default: thresholds file)")
     ap.add_argument("--out")
     a = ap.parse_args()
     device = torch.device(a.device or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -76,6 +78,10 @@ def main():
     th = tomllib.load(open(a.thresholds, "rb"))
     sim = Simulator(cfg, device)
     sc = evaluate.Scorer(model, sim.featurize, th["localized_class"], max(a.draws, 1), device, a.seed)
+    if a.threshold is not None:
+        sc.set_threshold(a.threshold)
+    else:
+        print("localized rule:", evaluate.own_sims_rule(th, sc, sim, a.n_null, chunk=a.batch))
     gen = torch.Generator(device=device).manual_seed(30_000 + a.seed)
     keys = ["noise", "signal_dchi2", "true_logp", "p_best"] + (["logp_med", "in68", "in95"] if a.draws else [])
     r = {k: [] for k in keys}
