@@ -11,11 +11,18 @@ tokens   (B, L, 7)  one per transit: time, scan direction, parallax factor,
                     signal is visible whatever its amplitude), relative sigma
 globals  (B, 10)    counts, baseline, unit-weight error, acceleration and jerk
                     dchi2, best circular dchi2, sigma level, fitted parallax
+                    (+2 with clean: log10 of the robust sigma scale, fraction dropped)
 pgram    (B, nbins, 3)  max-pooled circular periodogram: log1p(dchi2), dchi2
                     relative to the star's best peak, position inside the bin
 
 Residuals from the single-star fit are what DR4 publishes, and they make the
 inputs blind to position, proper motion and parallax offsets.
+
+With clean=True everything above is computed after clean_inputs: points more
+than clip_sigma robust sigma off the single-star fit are dropped and sigma is
+rescaled by the robust scale, the same cleaning the localized-class rule
+uses. Reported sigmas that are off by a factor, or a few wild transits, then
+stop looking like an orbit.
 """
 
 from __future__ import annotations
@@ -40,6 +47,28 @@ class FeatureConfig:
     long_max_factor: float = 30.0
     oversample: float = 3.0
     chunk: int = 64
+    clean: bool = False
+    clip_sigma: float = 5.0
+
+
+def n_global(cfg: FeatureConfig) -> int:
+    return N_GLOBAL + (2 if cfg.clean else 0)
+
+
+def clean_inputs(t, psi, f, w, sigma, mask, clip_sigma=5.0):
+    """Drop outliers off the single-star fit and rescale sigma to the scatter that's actually there.
+
+    z = whitened single-star residuals, s = 1.4826 median|z| (a robust sigma
+    in units of the reported one). Points with |z| > clip_sigma * s go, and
+    sigma becomes sigma * s. Returns (sigma * s, kept mask, s, fraction dropped).
+    """
+    m = mask.bool()
+    z = periodogram.Projector(t, psi, f, w, sigma, mask).resid
+    s = 1.4826 * torch.nanmedian(torch.where(m, z.abs(), torch.full_like(z, math.nan)), dim=-1).values
+    s = s.clamp_min(1e-3)
+    keep = m & (z.abs() <= clip_sigma * s.unsqueeze(-1))
+    dropped = 1.0 - keep.sum(-1).to(t.dtype) / m.sum(-1).clamp_min(1).to(t.dtype)
+    return sigma * s.unsqueeze(-1), keep, s, dropped
 
 
 class Featurizer:
@@ -61,6 +90,10 @@ class Featurizer:
                      for i in range(0, t.shape[0], max_batch)]
             return {k: torch.cat([p[k] for p in parts]) for k in parts[0]}
         mask = mask.bool()
+        extra = None
+        if self.cfg.clean:
+            sigma, mask, s, dropped = clean_inputs(t, psi, f, w, sigma, mask, self.cfg.clip_sigma)
+            extra = torch.stack([torch.log10(s), 10.0 * dropped], -1)
         pj = periodogram.Projector(t, psi, f, w, sigma, mask)
         m = mask.to(t.dtype)
         n = m.sum(-1).clamp_min(1.0)
@@ -109,4 +142,8 @@ class Featurizer:
             ],
             dim=-1,
         )
-        return dict(tokens=tokens, globals=globals_, pgram=pgram, mask=mask)
+        out = dict(tokens=tokens, globals=globals_, pgram=pgram, mask=mask)
+        if extra is not None:
+            # the posterior's exact linear step should see the same cleaned points and sigmas
+            out.update(globals=torch.cat([globals_, extra], -1), sigma=sigma)
+        return out

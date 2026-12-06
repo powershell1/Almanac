@@ -61,6 +61,7 @@ class ModelConfig:
     flow_bins: int = 16
     vm_components: int = 8
     dropout: float = 0.0
+    n_global: int = N_GLOBAL   # set from FeatureConfig by train.build_model
 
 
 class TimeEmbedding(nn.Module):
@@ -174,7 +175,7 @@ class OrbitNet(nn.Module):
         if cfg.use_pgram:
             self.pgram = PgramEncoder(cfg)
             n_ctx_in += 256
-        self.glob = nn.Sequential(nn.Linear(N_GLOBAL, 64), nn.GELU(), nn.Linear(64, 64), nn.GELU())
+        self.glob = nn.Sequential(nn.Linear(cfg.n_global, 64), nn.GELU(), nn.Linear(64, 64), nn.GELU())
         self.ctx = nn.Sequential(nn.Linear(n_ctx_in, cfg.ctx_dim), nn.GELU(), nn.Linear(cfg.ctx_dim, cfg.ctx_dim))
         self.classifier = nn.Sequential(nn.GELU(), nn.Linear(cfg.ctx_dim, 1))
         self.flow = zuko.flows.NSF(

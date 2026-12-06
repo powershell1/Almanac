@@ -20,7 +20,7 @@ from pathlib import Path
 
 import torch
 
-from .features import FeatureConfig, Featurizer
+from .features import FeatureConfig, Featurizer, n_global
 from .network import ModelConfig, OrbitNet
 from .scanlaw import ScanBank
 from .simulate import NoiseConfig, PriorConfig, simulate
@@ -161,10 +161,16 @@ def save(path, model, opt, step, cfg, extra=None):
     tmp.replace(path)
 
 
+def build_model(cfg: TrainConfig, device):
+    """The network sized for this config's features (cleaning adds globals)."""
+    cfg.model.n_global = n_global(cfg.features)
+    return OrbitNet(cfg.model).to(device)
+
+
 def load_model(path, device="cpu"):
     ck = torch.load(path, map_location=device, weights_only=False)
     cfg = config_from_dict(ck["config"])
-    model = OrbitNet(cfg.model).to(device)
+    model = build_model(cfg, device)
     model.load_state_dict(ck["model"])
     model.eval()
     return model, cfg, ck
@@ -178,7 +184,7 @@ def train(cfg: TrainConfig, out_dir, device=None, log=print):
 
     torch.manual_seed(cfg.seed)
     sim = Simulator(cfg, device)
-    model = OrbitNet(cfg.model).to(device)
+    model = build_model(cfg, device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     use_amp = cfg.amp and device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)

@@ -9,8 +9,7 @@ import time
 import torch
 
 from almanac import posterior
-from almanac.network import OrbitNet
-from almanac.train import Simulator, load_config
+from almanac.train import Simulator, build_model, load_config
 
 
 def timed(fn, device, reps=5):
@@ -43,7 +42,7 @@ def main():
     t_sim, b = timed(lambda: sim.batch(B, g), dev)
     t_feat, feats = timed(lambda: sim.featurize(b.t, b.psi, b.f, b.w, b.sigma, b.mask), dev)
 
-    model = OrbitNet(cfg.model).to(dev)
+    model = build_model(cfg, dev)
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
     use_amp = cfg.amp and dev.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)

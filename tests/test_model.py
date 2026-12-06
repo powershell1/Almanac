@@ -59,3 +59,51 @@ def test_full_posterior_has_twelve_parameters(setup):
     out = posterior.posterior(model, {k: v[:3] for k, v in feats.items()}, tuple(x[:3] for x in data), n_samples=20)
     assert out["beta"].shape == (3, 20, 9)
     assert torch.isfinite(out["a0_mas"]).all()
+
+
+def test_cleaned_features_drop_outliers_and_ignore_sigma_scale():
+    bank = ScanBank.from_nsl(nside=2, seed=0).to_torch()
+    nominal = simulate.NoiseConfig(weights=(1.0, 0.0, 0.0, 0.0))
+    # float64: in float32 the single-star fit of ~100 mas positions leaves ~1e-3 sigma of rounding in the residuals
+    b = simulate.simulate(16, bank, noise=nominal, generator=torch.Generator().manual_seed(3), dtype=torch.float64)
+    fz = features.Featurizer(features.FeatureConfig(n_bins=64, oversample=1.0, clean=True), dtype=torch.float64)
+    first = torch.zeros_like(b.mask)
+    first[torch.arange(16), b.mask.float().argmax(-1)] = True  # each star's first real transit
+    w = b.w + 30 * b.sigma * first
+    out = fz(b.t, b.psi, b.f, w, b.sigma, b.mask)
+    assert out["globals"].shape[-1] == features.n_global(fz.cfg) == 12
+    assert not (out["mask"] & first).any()  # the 30-sigma point is gone
+    assert (out["globals"][:, 11] > 0).all()
+
+    # reported sigma 3x too small: after cleaning only the robust-scale global notices
+    out3 = fz(b.t, b.psi, b.f, w, b.sigma / 3, b.mask)
+    assert torch.equal(out["mask"], out3["mask"])
+    for k in ("tokens", "pgram", "sigma"):
+        assert torch.allclose(out[k], out3[k], rtol=1e-6, atol=1e-8), k
+    same = [i for i in range(12) if i != 10]
+    assert torch.allclose(out["globals"][:, same], out3["globals"][:, same], rtol=1e-6, atol=1e-8)
+    assert torch.allclose(out3["globals"][:, 10] - out["globals"][:, 10], torch.full((16,), math.log10(3.0),
+                                                                                      dtype=torch.float64))
+
+
+def test_clean_model_round_trip_and_posterior(tmp_path):
+    from almanac import train
+
+    cfg = train.TrainConfig()
+    cfg.features = features.FeatureConfig(n_bins=64, oversample=1.0, clean=True)
+    cfg.model = network.ModelConfig(d_model=32, n_layers=1, n_heads=2, pgram_bins=64, ctx_dim=32, flow_transforms=2,
+                                    flow_hidden=32, flow_bins=4, vm_components=2)
+    model = train.build_model(cfg, "cpu").eval()
+    assert cfg.model.n_global == 12
+    train.save(tmp_path / "m.pt", model, torch.optim.AdamW(model.parameters()), 0, cfg)
+    loaded, cfg2, _ = train.load_model(tmp_path / "m.pt")
+    assert cfg2.features.clean and cfg2.model.n_global == 12
+
+    bank = ScanBank.from_nsl(nside=2, seed=0).to_torch()
+    b = simulate.simulate(6, bank, generator=torch.Generator().manual_seed(4))
+    data = (b.t, b.psi, b.f, b.w, b.sigma, b.mask)
+    feats = features.Featurizer(cfg2.features)(*data)
+    with torch.no_grad():
+        assert torch.allclose(model.context(feats), loaded.context(feats))
+    post = posterior.posterior(loaded, feats, data, n_samples=8)
+    assert post["beta"].shape == (6, 8, 9) and torch.isfinite(post["beta"]).all()

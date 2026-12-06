@@ -69,6 +69,8 @@ def derived(log10_period, ecc, phi_p, beta):
 @torch.no_grad()
 def posterior(model, feats, data, n_samples=1000, ti_sd_mas=None, generator=None, linear_chunk=8):
     """Everything for a batch of stars. `data` is (t, psi, f, w, sigma, mask)."""
+    if "sigma" in feats:  # cleaned features: solve on the same kept points and rescaled sigmas
+        data = (*data[:4], feats["sigma"], feats["mask"])
     s = model.sample(feats, n_samples)
     beta, chi2, log_ev = linear_draws(*data, s["log10_period"], s["ecc"], s["phi_p"], ti_sd_mas=ti_sd_mas,
                                       generator=generator, chunk=linear_chunk)

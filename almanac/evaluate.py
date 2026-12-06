@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from . import calibration, periodogram, posterior
-from .features import Featurizer
+from .features import Featurizer, clean_inputs
 from .orbit import DR4_BASELINE_DAYS
 from .train import Simulator, load_model
 
@@ -61,12 +61,8 @@ def robust_periodogram(data, periods, clip_sigma=5.0):
     F = (dchi2 / 4) / (chi2 left after that orbit / (n_kept - 9)).
     """
     t, psi, f, w, sigma, mask = data
-    m = mask.bool()
-    z = periodogram.Projector(*data).resid
-    s = 1.4826 * torch.nanmedian(torch.where(m, z.abs(), torch.full_like(z, math.nan)), dim=-1).values
-    s = s.clamp_min(1e-3).unsqueeze(-1)
-    keep = m & (z.abs() <= clip_sigma * s)
-    pj = periodogram.Projector(t, psi, f, w, sigma * s, keep)
+    sigma, keep, _, _ = clean_inputs(t, psi, f, w, sigma, mask, clip_sigma)
+    pj = periodogram.Projector(t, psi, f, w, sigma, keep)
     d = periodogram.periodogram(pj, periods).clamp_min(0)
     best = d.max(-1).values
     n = keep.sum(-1).to(best.dtype)
