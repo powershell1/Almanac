@@ -97,13 +97,14 @@ class Simulator:
         self.weights = w / w.sum()
         self.featurize = Featurizer(cfg.features, device=device)
 
-    def batch(self, n, generator, split="train"):
+    def batch(self, n, generator, split="train", prior=None):
+        """prior: swap in another PriorConfig, e.g. p_companion=0 for null systems."""
         banks = self.train if split == "train" else self.val
         counts = torch.distributions.Multinomial(n, probs=self.weights).sample().long().tolist() if len(banks) > 1 else [n]
         out = []
         for bank, k in zip(banks, counts):
             if k:
-                out.append(simulate(k, bank, self.cfg.prior, self.cfg.noise, generator=generator))
+                out.append(simulate(k, bank, prior or self.cfg.prior, self.cfg.noise, generator=generator))
         if len(out) == 1:
             return out[0]
         return _concat(out)
