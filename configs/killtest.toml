@@ -38,11 +38,44 @@ epochalypse_localized_min = 2000           # topped up from the random populatio
 epochalypse_localized_pool_max = 400000
 
 [localized_class]
-# Epochalypse data: their own "period localized" flag.
-# Own sims: best circular-periodogram peak has dchi2 >= 50, its period is
-# shorter than the DR4 baseline, and no other peak outside +-5% in period
-# comes within 10 of it.
-dchi2_min = 50.0
+# Localized = the best periodogram peak is a detection, its period is shorter
+# than the DR4 baseline, and no other peak outside +-5% in period comes within
+# 10 of it.
+#
+# Revision 1, 2026-12-06: the one revision the kill test allows. Registered
+# after the own-sim numbers for the version #2 checkpoints were read, and
+# before anything was rescored.
+# Why: the original detection test was dchi2 >= 50 on the reported sigma. Under
+# the noise mixture most of what passed was junk: ~76% were outlier sims,
+# ~79% had a true orbit dchi2 below 25, and nothing can recover their period.
+# What we checked before choosing (simulator and periodogram only, no model):
+# a null-calibrated threshold on the same raw dchi2 does not fix it. The
+# outlier sims set the 0.5% null tail (dchi2 ~ 370), and ~66% of that class
+# is still junk. The robust score below leaves ~5% junk.
+# Caveat: we picked this score after seeing the model's accuracy split by true
+# signal strength (post-hoc breakdown, scripts/localized_breakdown.py).
+#
+# Robust score: drop points more than clip_sigma robust sigma (1.4826 x median
+# |z| of the whitened single-star residuals) from the single-star fit, rescale
+# sigma by that robust sigma, and rerun the circular periodogram on what is
+# left. The best peak's score is
+#     F = (dchi2 / 4) / (chi2 left after that orbit / (n_kept - 9)),
+# which doesn't care how wrong the reported sigma is overall. The rival test
+# uses this cleaned periodogram, and so does the periodogram baseline.
+# Threshold: the F that the best peak of a companion-free system exceeds with
+# probability peak_fap. On our sims those null systems come from the same
+# simulator (same held-out scan bank, same noise mixture). On Epochalypse they
+# are their own companion-free systems, kept apart from the test draw.
+# peak_fap = 0.005 is Epochalypse's share for the orbit peak: they give 1% of
+# false alarms to detection and split it evenly with the acceleration test
+# (calibration.json: realized_fp_peak = 0.005).
+# The class is rarer this way (~0.14% of companions in the check), so the
+# 1M-companion pool above should give ~1,400 systems, short of 2,000. The
+# pool limit stays as registered. Everything else in this file is unchanged.
+statistic = "robust_f"
+clip_sigma = 5.0
+peak_fap = 0.005
+fap_null_systems = 200000
 max_period_over_baseline = 1.0
 rival_window = 0.05
 rival_margin = 10.0

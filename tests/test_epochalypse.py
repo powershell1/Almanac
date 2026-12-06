@@ -1,3 +1,4 @@
+import json
 import math
 
 import numpy as np
@@ -36,10 +37,13 @@ def fake_catalog(tmp_path_factory):
     # a companion-free population built from the same cadences
     d0 = root / "data" / "simulated_astrometry" / "0_companion"
     d0.mkdir(parents=True)
-    zero = pd.concat(rows[:4]).assign(system_id=lambda x: x["system_id"].str.replace("1_companion", "0_companion"))
+    zero = pd.concat(rows).assign(system_id=lambda x: x["system_id"].str.replace("1_companion", "0_companion"))
     zero.to_parquet(d0 / "shard_000.parquet")
     pd.DataFrame(dict(system_id=zero["system_id"].unique(), n_planets=0)).to_parquet(
         root / "data" / "injected_solutions_0_companion.parquet")
+    (root / "periodograms").mkdir()
+    (root / "periodograms" / "calibration.json").write_text(json.dumps(
+        dict(target_fp=0.01, n_null_systems=1000, thr_orbit=88.4, realized_fp_peak=0.005)))
     return root, b
 
 
@@ -88,6 +92,17 @@ def test_evaluate_runs_on_epochalypse_layout(fake_catalog, tmp_path):
                                    n_draws=20, device="cpu", chunk=5)
     assert out["n_companion"] == 12 and out["n_none"] == 4
     assert 0.0 <= out["killtest"]["coverage"][0.95] <= 1.0
+    # robust score: threshold calibrated on the companion-free systems not in the test draw
+    assert out["localized_rule"]["source"] == "epochalypse 0_companion"
+    assert out["localized_rule"]["n_null"] == 12 - 4
+
+    # raw dchi2: their published threshold
+    raw = tmp_path / "raw.toml"
+    raw.write_text(open("configs/killtest.toml").read().replace('statistic = "robust_f"', 'statistic = "dchi2"'))
+    out = evaluate.run_epochalypse(tmp_path / "m.pt", root, raw, n_companion=4, n_none=4, n_draws=20, device="cpu",
+                                   chunk=5)
+    assert out["localized_rule"]["source"] == "epochalypse calibration.json"
+    assert out["localized_rule"]["threshold"] == 88.4
 
 
 def test_localized_topup_keeps_main_draw_separate(fake_catalog, tmp_path, monkeypatch):
