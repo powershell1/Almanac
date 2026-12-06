@@ -1,0 +1,33 @@
+# Kill test, architecture revision (version 3). Same as killtest_train.toml
+# except the inputs: the featurizer drops points more than 5 robust sigma off
+# the single-star fit and rescales sigma before computing anything. That's the
+# same cleaning the localized-class rule uses. Version 2 saw raw-sigma features
+# and lost to the robust periodogram on outlier sims (0.61-0.70 vs 0.90).
+banks = ["data/nsl_nside32.npz"]
+bank_weights = [1.0]
+batch_size = 512
+steps = 40000
+lr = 3e-4
+warmup = 1000
+val_size = 4096
+val_every = 1000
+ckpt_minutes = 30
+max_minutes = 540
+log_every = 200
+
+[model]
+encoder = "transformer"
+d_model = 192
+n_layers = 4
+n_heads = 4
+ctx_dim = 256
+flow_transforms = 6
+flow_hidden = 256
+flow_bins = 16
+vm_components = 8
+
+[features]
+n_bins = 256
+oversample = 3.0
+clean = true
+clip_sigma = 5.0
