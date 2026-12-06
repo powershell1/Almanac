@@ -88,3 +88,31 @@ def test_evaluate_runs_on_epochalypse_layout(fake_catalog, tmp_path):
                                    n_draws=20, device="cpu", chunk=5)
     assert out["n_companion"] == 12 and out["n_none"] == 4
     assert 0.0 <= out["killtest"]["coverage"][0.95] <= 1.0
+
+
+def test_localized_topup_keeps_main_draw_separate(fake_catalog, tmp_path, monkeypatch):
+    """Top-up systems count for the localized class only, never for overall coverage or timing."""
+    from almanac import evaluate, network, train
+
+    def everything_localized(dchi2, periods, **kw):
+        return torch.ones(dchi2.shape[0], dtype=torch.bool, device=dchi2.device), periods[dchi2.argmax(-1)]
+
+    monkeypatch.setattr(evaluate, "localized_mask", everything_localized)
+    root, _ = fake_catalog
+    cfg = train.TrainConfig()
+    cfg.model = network.ModelConfig(d_model=16, n_layers=1, n_heads=2, pgram_bins=32, ctx_dim=16, flow_transforms=1,
+                                    flow_hidden=16, flow_bins=4, vm_components=2)
+    cfg.features.n_bins = 32
+    cfg.features.oversample = 1.0
+    model = network.OrbitNet(cfg.model)
+    train.save(tmp_path / "m.pt", model, torch.optim.AdamW(model.parameters()), 0, cfg)
+    out = evaluate.run_epochalypse(tmp_path / "m.pt", root, "configs/killtest.toml", n_companion=4, n_none=2,
+                                   n_draws=20, device="cpu", chunk=3, n_localized=7)
+    assert out["n_companion"] == 4 and out["killtest"]["n"] == 4
+    assert out["localized"]["n"] == 7 and out["localized"]["n_topup"] == 3
+    assert "coverage_localized_0.68" in out["checks"]
+
+    hi = evaluate.run_epochalypse(tmp_path / "m.pt", root, "configs/killtest.toml", subset="high_snr", n_companion=4,
+                                  n_none=2, n_draws=20, device="cpu", chunk=3, n_localized=7)
+    assert hi["localized"]["n_topup"] == 0 and hi["coverage_judged"] is False
+    assert not any(k.startswith("coverage") for k in hi["checks"])

@@ -23,6 +23,19 @@ own_sims_no_companion = 10000
 epochalypse_companion_random = 10000
 epochalypse_companion_high_snr = 10000
 epochalypse_no_companion = 10000
+# Amended 2026-12-06, again before any kill-test number was read: under the
+# Epochalypse prior only ~2.6% of companions have a true dchi2 above 25, so a
+# random draw is ~97% systems whose posterior is just the prior, and coverage
+# over all of them passes even for a model that ignores the data. And 10000
+# random companions hold only ~100 localized ones. So the localized class is
+# topped up to at least this many by drawing more systems from the same
+# unselected population and keeping the ones the rule (a function of the data,
+# never the truth) calls localized. Selecting on the data leaves an exact
+# posterior's coverage exact, so coverage on this set is judged too.
+own_sims_localized_min = 2000
+own_sims_localized_pool_max = 1000000      # companions drawn while topping up
+epochalypse_localized_min = 2000           # topped up from the random population only
+epochalypse_localized_pool_max = 400000
 
 [localized_class]
 # Epochalypse data: their own "period localized" flag.
@@ -38,6 +51,7 @@ rival_margin = 10.0
 # all must hold
 coverage_levels = [0.68, 0.95]
 coverage_max_abs_error = 0.05
+coverage_localized_max_abs_error = 0.05   # added with the top-up above, same levels
 period_within_20pct_localized_min = 0.88
 beyond_baseline_coverage_95_min = 0.85
 seconds_per_source_max = 3.6   # Kaggle T4, batched, features + flow + 9x9 solves
