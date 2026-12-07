@@ -31,14 +31,17 @@ def fake_catalog(tmp_path_factory):
                           snr_total_1=float(i)))
     d = root / "data" / "simulated_astrometry" / "1_companion"
     d.mkdir(parents=True)
-    pd.concat(rows[:6]).to_parquet(d / "shard_000.parquet")
-    pd.concat(rows[6:]).to_parquet(d / "shard_001.parquet")
+    pd.concat(rows[:6]).to_parquet(d / "epochs_rank00000_of_00002.parquet")
+    pd.concat(rows[6:]).to_parquet(d / "epochs_rank00001_of_00002.parquet")
+    # their shard folders also hold per-rank truths, which share system_id and must not be read as epochs
+    pd.DataFrame(truth[:6]).to_parquet(d / "truths_rank00000_of_00002.parquet")
     pd.DataFrame(truth).to_parquet(root / "data" / "injected_solutions_1_companion.parquet")
     # a companion-free population built from the same cadences
     d0 = root / "data" / "simulated_astrometry" / "0_companion"
     d0.mkdir(parents=True)
     zero = pd.concat(rows).assign(system_id=lambda x: x["system_id"].str.replace("1_companion", "0_companion"))
-    zero.to_parquet(d0 / "shard_000.parquet")
+    zero.to_parquet(d0 / "epochs_rank00000_of_00001.parquet")
+    pd.DataFrame(dict(system_id=zero["system_id"].unique(), n_planets=0)).to_parquet(d0 / "truths_rank00000_of_00001.parquet")
     pd.DataFrame(dict(system_id=zero["system_id"].unique(), n_planets=0)).to_parquet(
         root / "data" / "injected_solutions_0_companion.parquet")
     (root / "periodograms").mkdir()
@@ -51,6 +54,7 @@ def test_round_trip(fake_catalog):
     root, b = fake_catalog
     tr = epochalypse.truths(root / "data" / "injected_solutions_1_companion.parquet")
     files = epochalypse.epoch_files(root, "1_companion")
+    assert [f.name for f in files] == ["epochs_rank00000_of_00002.parquet", "epochs_rank00001_of_00002.parquet"]
     ids = list(tr["system_id"][::-1])  # any order we like
     ep = epochalypse.load_epochs(files, system_ids=ids)
     t, psi, f, w, sigma, mask = epochalypse.to_batch(ep, ids, dtype=torch.float64)

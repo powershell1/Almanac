@@ -3,7 +3,8 @@
 Layout after their catalog/download_catalog.sh:
 
     data/injected_solutions_<pop>.parquet          one row per system
-    data/simulated_astrometry/<pop>/*.parquet      one row per FOV transit
+    data/simulated_astrometry/<pop>/epochs_rank*.parquet   one row per FOV transit
+    data/simulated_astrometry/<pop>/truths_rank*.parquet   per-shard truths (not read)
 
 Conventions, checked against their src/epochalypse/astrometry.py:
 * times are TCB JD; their reference epoch is JD 2457936.875, same as ours
@@ -95,4 +96,5 @@ def to_batch(epochs, system_ids, device="cpu", dtype=torch.float32):
 
 
 def epoch_files(root, population):
-    return sorted(Path(root, "data", "simulated_astrometry", population).glob("*.parquet"))
+    """The epoch shards only: each shard folder also holds a truths_rank*.parquet per rank."""
+    return sorted(Path(root, "data", "simulated_astrometry", population).glob("epochs_*.parquet"))
