@@ -81,6 +81,13 @@ def quantile_threshold(best, fap):
     return thr, (float(lo), float(hi)), float((s >= thr).mean())
 
 
+def _log(msg):
+    """Progress to stderr, so long catalog runs show where they are."""
+    import sys
+
+    print(time.strftime("%H:%M:%S"), msg, file=sys.stderr, flush=True)
+
+
 def _sync(device):
     if device.type == "cuda":
         torch.cuda.synchronize()
@@ -270,7 +277,7 @@ def own_sims_rule(th, scorer, sim, n_null=None, chunk=1024):
     return info
 
 
-def epochalypse_rule(th, scorer, root, nulls, device, chunk=256, n_null=None, step=50_000):
+def epochalypse_rule(th, scorer, root, nulls, device, chunk=256, n_null=None, step=100_000):
     """Same for Epochalypse data.
 
     Raw dchi2 uses their own null calibration (periodograms/calibration.json).
@@ -297,14 +304,16 @@ def epochalypse_rule(th, scorer, root, nulls, device, chunk=256, n_null=None, st
         scores, others = [], []
         for i in range(0, n_null, step):
             ids = list(nulls["system_id"].iloc[i : min(i + step, n_null)])
-            epochs = ep.load_epochs(files, system_ids=set(ids))
-            present = set(epochs["system_id"].unique())
+            epochs = ep.Epochs(ep.load_epochs(files, system_ids=set(ids)))
+            present = epochs.ids()
             ids = [s for s in ids if s in present]
             for j in range(0, len(ids), chunk):
-                sc, ok = scorer.null_scores(ep.to_batch(epochs, ids[j : j + chunk], device=device))
+                sc, ok = scorer.null_scores(epochs.batch(ids[j : j + chunk], device=device))
                 scores.append(sc)
                 others.append(ok)
+            _log(f"null threshold: scored {min(i + step, n_null)}/{n_null}")
         info = scorer.threshold_from_nulls(scores, others, loc["peak_fap"], source="epochalypse 0_companion")
+        _log(f"null threshold: F >= {info['threshold']:.3f} from {info['n_null']} systems")
     scorer.set_threshold(info["threshold"])
     return info
 
@@ -370,7 +379,7 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
     featurize = Featurizer(cfg.features, device=device)
     scorer = Scorer(model, featurize, th["localized_class"], n_draws, device, seed)
     rng = np.random.default_rng(seed)
-    t1 = ep.truths(Path(root, "data", "injected_solutions_1_companion.parquet"))
+    t1 = ep.truths(Path(root, "data", "injected_solutions_1_companion.parquet"), columns=ep.TRUTH_COLUMNS)
     if subset == "high_snr":
         t1 = t1[ep.high_snr(t1)]
     order = rng.permutation(len(t1))
@@ -383,9 +392,8 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
     for pop, tab in (("1_companion", t1), ("0_companion", t0)):
         if len(tab) == 0:
             continue
-        epochs = ep.load_epochs(ep.epoch_files(root, pop), system_ids=set(tab["system_id"]))
-        present = set(epochs["system_id"].unique())
-        tab = tab[tab["system_id"].isin(present)]
+        epochs = ep.Epochs(ep.load_epochs(ep.epoch_files(root, pop), system_ids=set(tab["system_id"])))
+        tab = tab[tab["system_id"].isin(epochs.ids())]
         if pop == "1_companion":
             logp, e, phi = ep.orbit_truth(tab)
             snr = tab["snr_total_1"].to_numpy(dtype=float).copy()
@@ -393,39 +401,44 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
             logp = e = phi = snr = np.zeros(len(tab))
         ids = list(tab["system_id"])
         for i in range(0, len(ids), chunk):
-            data = ep.to_batch(epochs, ids[i : i + chunk], device=device)
+            data = epochs.batch(ids[i : i + chunk], device=device)
             n = data[0].shape[0]
             has = torch.full((n,), pop == "1_companion")
             sl = slice(i, i + n)
             scorer.add(data, has, torch.as_tensor(logp[sl]), torch.as_tensor(e[sl]), torch.as_tensor(phi[sl]),
                        torch.as_tensor(snr[sl]))
+        _log(f"main draw: {pop} {len(ids)} systems")
 
     want = _test_set(th, "epochalypse_localized_min", n_localized) if subset == "random" else 0
     pool_max = _test_set(th, "epochalypse_localized_pool_max", localized_pool_max)
     have, drawn = scorer.n_localized(), 0
     files = ep.epoch_files(root, "1_companion")
-    step = 20 * chunk
+    step = 100_000   # systems per pass over the shards; each pass reads every shard
     while have < want and drawn < min(pool_max, len(pool)):
-        tab = pool.iloc[drawn : drawn + min(step, pool_max - drawn)]
-        drawn += len(tab)
-        epochs = ep.load_epochs(files, system_ids=set(tab["system_id"]))
-        tab = tab[tab["system_id"].isin(set(epochs["system_id"].unique()))]
-        ids = list(tab["system_id"])
-        logp, e, phi = ep.orbit_truth(tab)
-        snr = tab["snr_total_1"].to_numpy(dtype=float).copy()
-        for i in range(0, len(ids), chunk):
+        block = pool.iloc[drawn : drawn + min(step, pool_max - drawn)]
+        epochs = ep.Epochs(ep.load_epochs(files, system_ids=set(block["system_id"])))
+        present = epochs.ids()
+        for i in range(0, len(block), chunk):
             if have >= want:
                 break
-            data = ep.to_batch(epochs, ids[i : i + chunk], device=device)
+            tab = block.iloc[i : i + chunk]
+            drawn += len(tab)   # counts only systems actually looked at
+            tab = tab[tab["system_id"].isin(present)]
+            if len(tab) == 0:
+                continue
+            logp, e, phi = ep.orbit_truth(tab)
+            snr = tab["snr_total_1"].to_numpy(dtype=float).copy()
+            data = epochs.batch(list(tab["system_id"]), device=device)
             loc, p_best = scorer.localized(data)
             keep = torch.nonzero(loc).squeeze(1)[: want - have]
             if keep.numel() == 0:
                 continue
-            j = (i + keep).cpu().numpy()
+            j = keep.cpu().numpy()
             scorer.add(tuple(x[keep] for x in data), torch.ones(len(j), dtype=torch.bool),
                        torch.as_tensor(logp[j]), torch.as_tensor(e[j]), torch.as_tensor(phi[j]),
                        torch.as_tensor(snr[j]), topup=True, loc=(loc[keep], p_best[keep]))
             have += len(j)
+        _log(f"top-up: localized {have}/{want}, pool drawn {drawn}")
     return scorer.report(th, dict(test_set=f"epochalypse_{subset}", localized_topup_pool=drawn, localized_rule=rule),
                          judge_coverage=subset != "high_snr")
 

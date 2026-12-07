@@ -62,6 +62,10 @@ def test_round_trip(fake_catalog):
         i = int(sid.split("_")[-1]) - 1000
         assert torch.allclose(w[j][mask[j]], b.w[i][b.mask[i]])
         assert torch.allclose(t[j][mask[j]], b.t[i][b.mask[i]], atol=1e-9)
+    # cutting batches from one indexed table gives the same tensors, in any order and subset
+    table = epochalypse.Epochs(ep)
+    for a, c in zip(table.batch(ids[3:7], dtype=torch.float64), epochalypse.to_batch(ep, ids[3:7], dtype=torch.float64)):
+        assert torch.equal(a, c)
     logp, e, phi = epochalypse.orbit_truth(tr)
     assert np.allclose(logp, b.log10_period.numpy())
     assert np.allclose(np.cos(phi - b.phi_p.numpy()), 1.0)

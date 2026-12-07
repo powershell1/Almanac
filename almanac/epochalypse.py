@@ -30,9 +30,17 @@ EPOCH_COLUMNS = ["system_id", "obs_time_tcb", "centroid_pos_al", "centroid_pos_e
                  "scan_pos_angle"]
 
 
-def truths(path, columns=None):
-    import pandas as pd
+TRUTH_COLUMNS = ["system_id", "n_planets", "period_1", "ecc_1", "M_anom_1", "snr_total_1", "snr_total_2"]
 
+
+def truths(path, columns=None):
+    """One row per system. Asked-for columns the file doesn't have are skipped."""
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    if columns is not None:
+        have = set(pq.read_schema(path).names)
+        columns = [c for c in columns if c in have]
     return pd.read_parquet(path, columns=columns)
 
 
@@ -73,26 +81,47 @@ def load_epochs(files, system_ids=None):
     return dataset.to_table(columns=EPOCH_COLUMNS, filter=filt).to_pandas()
 
 
+class Epochs:
+    """Loaded epochs, sorted and indexed once, so batches are cheap to cut.
+
+    Sorting and grouping the whole frame for every batch took minutes per
+    50k systems; this does it once.
+    """
+
+    def __init__(self, epochs):
+        epochs = epochs.sort_values(["system_id", "obs_time_tcb"], kind="stable")
+        self.rows = epochs.groupby("system_id", sort=False).indices
+        self.cols = {
+            "t": (epochs["obs_time_tcb"].to_numpy(dtype=float) - DR4_REF_JD) / DAYS_PER_YEAR,
+            "psi": epochs["scan_pos_angle"].to_numpy(dtype=float),
+            "f": epochs["parallax_factor_al"].to_numpy(dtype=float),
+            "w": epochs["centroid_pos_al"].to_numpy(dtype=float),
+            "sigma": epochs["centroid_pos_error_al"].to_numpy(dtype=float),
+        }
+
+    def ids(self):
+        return set(self.rows)
+
+    def batch(self, system_ids, device="cpu", dtype=torch.float32):
+        """Padded tensors in `system_ids` order: (t, psi, f, w, sigma, mask)."""
+        idx = [self.rows[s] for s in system_ids]
+        L = max(len(r) for r in idx)
+        B = len(idx)
+        out = {k: np.zeros((B, L)) for k in self.cols}
+        out["sigma"][:] = 1.0
+        mask = np.zeros((B, L), dtype=bool)
+        for i, r in enumerate(idx):
+            n = len(r)
+            for k, v in self.cols.items():
+                out[k][i, :n] = v[r]
+            mask[i, :n] = True
+        tens = [torch.as_tensor(out[k], dtype=dtype, device=device) for k in ("t", "psi", "f", "w", "sigma")]
+        return (*tens, torch.as_tensor(mask, device=device))
+
+
 def to_batch(epochs, system_ids, device="cpu", dtype=torch.float32):
     """Padded tensors in `system_ids` order: (t, psi, f, w, sigma, mask)."""
-    epochs = epochs.sort_values(["system_id", "obs_time_tcb"])
-    groups = dict(tuple(epochs.groupby("system_id", sort=False)))
-    rows = [groups[s] for s in system_ids]
-    L = max(len(r) for r in rows)
-    B = len(rows)
-    out = {k: np.zeros((B, L)) for k in ("t", "psi", "f", "w", "sigma")}
-    mask = np.zeros((B, L), dtype=bool)
-    for i, r in enumerate(rows):
-        n = len(r)
-        out["t"][i, :n] = (r["obs_time_tcb"].to_numpy() - DR4_REF_JD) / DAYS_PER_YEAR
-        out["psi"][i, :n] = r["scan_pos_angle"].to_numpy()
-        out["f"][i, :n] = r["parallax_factor_al"].to_numpy()
-        out["w"][i, :n] = r["centroid_pos_al"].to_numpy()
-        out["sigma"][i, :n] = r["centroid_pos_error_al"].to_numpy()
-        out["sigma"][i, n:] = 1.0
-        mask[i, :n] = True
-    tens = [torch.as_tensor(out[k], dtype=dtype, device=device) for k in ("t", "psi", "f", "w", "sigma")]
-    return (*tens, torch.as_tensor(mask, device=device))
+    return Epochs(epochs).batch(system_ids, device=device, dtype=dtype)
 
 
 def epoch_files(root, population):
