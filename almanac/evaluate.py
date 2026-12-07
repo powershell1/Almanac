@@ -364,6 +364,27 @@ def run(ckpt, thresholds, n_companion=10000, n_none=10000, n_draws=1000, seed=0,
     return scorer.report(th, dict(test_set="own_sims_heldout_sky", localized_topup_pool=drawn, localized_rule=rule))
 
 
+def epochalypse_draws(root, subset="random", n_companion=10000, n_none=10000, seed=0):
+    """Which Epochalypse systems a run looks at, in the order it looks at them.
+
+    Returns (test companions, top-up pool, test companion-free, threshold
+    nulls). Only the truth tables and the seed decide this, so a run on a
+    smaller catalog holding just these systems draws exactly the same ones.
+    """
+    from . import epochalypse as ep
+
+    rng = np.random.default_rng(seed)
+    t1 = ep.truths(Path(root, "data", "injected_solutions_1_companion.parquet"), columns=ep.TRUTH_COLUMNS)
+    if subset == "high_snr":
+        t1 = t1[ep.high_snr(t1)]
+    order = rng.permutation(len(t1))
+    pool = t1.iloc[order[n_companion:]]
+    t1 = t1.iloc[order[:n_companion]]
+    t0 = ep.truths(Path(root, "data", "injected_solutions_0_companion.parquet"), columns=["system_id"])
+    perm0 = rng.permutation(len(t0))
+    return t1, pool, t0.iloc[perm0[:n_none]], t0.iloc[perm0[n_none:]]
+
+
 @torch.no_grad()
 def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, n_none=10000, n_draws=1000,
                     seed=0, device=None, chunk=256, n_localized=None, localized_pool_max=None, n_null=None):
@@ -378,16 +399,7 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
     device, model, cfg, th = _setup(ckpt, thresholds, device)
     featurize = Featurizer(cfg.features, device=device)
     scorer = Scorer(model, featurize, th["localized_class"], n_draws, device, seed)
-    rng = np.random.default_rng(seed)
-    t1 = ep.truths(Path(root, "data", "injected_solutions_1_companion.parquet"), columns=ep.TRUTH_COLUMNS)
-    if subset == "high_snr":
-        t1 = t1[ep.high_snr(t1)]
-    order = rng.permutation(len(t1))
-    pool = t1.iloc[order[n_companion:]]
-    t1 = t1.iloc[order[:n_companion]]
-    t0 = ep.truths(Path(root, "data", "injected_solutions_0_companion.parquet"), columns=["system_id"])
-    perm0 = rng.permutation(len(t0))
-    t0, nulls = t0.iloc[perm0[:n_none]], t0.iloc[perm0[n_none:]]
+    t1, pool, t0, nulls = epochalypse_draws(root, subset, n_companion, n_none, seed)
     rule = epochalypse_rule(th, scorer, root, nulls, device, chunk, n_null)
     for pop, tab in (("1_companion", t1), ("0_companion", t0)):
         if len(tab) == 0:

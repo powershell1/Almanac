@@ -139,3 +139,58 @@ def test_localized_topup_keeps_main_draw_separate(fake_catalog, tmp_path, monkey
                                   n_none=2, n_draws=20, device="cpu", chunk=3, n_localized=7)
     assert hi["localized"]["n_topup"] == 0 and hi["coverage_judged"] is False
     assert not any(k.startswith("coverage") for k in hi["checks"])
+
+
+def test_extract_gives_the_same_run(fake_catalog, tmp_path, monkeypatch):
+    """A run on the cut-down catalog draws and scores exactly what it would on the full one."""
+    import importlib.util
+    import sys
+
+    from almanac import evaluate, network, train
+
+    root, _ = fake_catalog
+    spec = importlib.util.spec_from_file_location("extract_epochalypse", "scripts/extract_epochalypse.py")
+    ex = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ex)
+    th = tmp_path / "th.toml"   # small null sample and pool, so the cut catalog really leaves systems out
+    th.write_text(open("configs/killtest.toml").read()
+                  .replace("fap_null_systems = 200000", "fap_null_systems = 3")
+                  .replace("epochalypse_localized_pool_max = 400000", "epochalypse_localized_pool_max = 3"))
+    out = tmp_path / "cut"
+    monkeypatch.setattr(sys, "argv", ["x", str(root), str(out), "--thresholds", str(th), "--seeds", "0", "1",
+                                      "--n-companion", "4", "--n-none", "2", "--threads", "2"])
+    ex.main()
+    info = json.loads((out / "extract.json").read_text())
+    assert info["0_companion"]["found"] < 12 and info["1_companion"]["found"] < 12
+
+    cfg = train.TrainConfig()
+    cfg.model = network.ModelConfig(d_model=16, n_layers=1, n_heads=2, pgram_bins=32, ctx_dim=16, flow_transforms=1,
+                                    flow_hidden=16, flow_bins=4, vm_components=2)
+    cfg.features.n_bins = 32
+    cfg.features.oversample = 1.0
+    train.save(tmp_path / "m.pt", network.OrbitNet(cfg.model), torch.optim.AdamW(network.OrbitNet(cfg.model).parameters()), 0, cfg)
+
+    def everything_localized(dchi2, periods, **kw):
+        return torch.ones(dchi2.shape[0], dtype=torch.bool, device=dchi2.device), periods[dchi2.argmax(-1)]
+
+    monkeypatch.setattr(evaluate, "localized_mask", everything_localized)
+    kw = dict(n_companion=4, n_none=2, n_draws=20, device="cpu", chunk=3, n_localized=7, seed=1)
+    seen = []
+    add = evaluate.Scorer.add
+
+    def spy(self, data, has, true_logp, *rest, **k):
+        seen[-1].append((tuple(data[0].shape), data[3][data[5]].sum().item(), true_logp.tolist()))
+        return add(self, data, has, true_logp, *rest, **k)
+
+    monkeypatch.setattr(evaluate.Scorer, "add", spy)
+    runs = []
+    for r in (root, out):
+        seen.append([])
+        runs.append(evaluate.run_epochalypse(tmp_path / "m.pt", r, th, **kw))
+    full, cut = runs
+    # same systems, same epochs, same order (posterior draws aren't seeded, so they aren't compared)
+    assert seen[0] == seen[1] and len(seen[0]) > 0
+    assert full["localized_rule"] == cut["localized_rule"] and full["localized_rule"]["n_null"] == 3
+    for k in ("n", "n_topup", "periodogram_within_20pct"):
+        assert full["localized"][k] == cut["localized"][k]
+    assert (full["n_companion"], full["n_none"]) == (cut["n_companion"], cut["n_none"]) == (4, 2)
