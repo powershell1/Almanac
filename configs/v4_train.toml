@@ -1,0 +1,36 @@
+# v4 proposal network. Same as killtest_v3_train.toml except the noise scale is
+# measured after the best orbit (features.clean_after_orbit): v3's cleaning
+# counted a strong orbit as noise and showed the network dchi2 ~40-65 whatever
+# the truth. Real prior: local A/B runs (results/v4_local_prototype.md) gave
+# the same refined accuracy with an enriched one, and a real-prior network is
+# usable on its own too. Steps sized so the cosine schedule ends inside ~7 h on
+# a T4 (v3 did ~63 steps/min).
+banks = ["data/nsl_nside32.npz"]
+bank_weights = [1.0]
+batch_size = 512
+steps = 24000
+lr = 3e-4
+warmup = 1000
+val_size = 4096
+val_every = 1000
+ckpt_minutes = 30
+max_minutes = 420
+log_every = 200
+
+[model]
+encoder = "transformer"
+d_model = 192
+n_layers = 4
+n_heads = 4
+ctx_dim = 256
+flow_transforms = 6
+flow_hidden = 256
+flow_bins = 16
+vm_components = 8
+
+[features]
+n_bins = 256
+oversample = 3.0
+clean = true
+clip_sigma = 5.0
+clean_after_orbit = true
