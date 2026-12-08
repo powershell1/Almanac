@@ -24,29 +24,13 @@ import torch
 
 from almanac import evaluate, exact, periodogram
 from almanac.features import Featurizer
+from almanac.refine import NetProposal
 from almanac.orbit import DR4_BASELINE_DAYS
 from almanac.train import Simulator, load_model
 from localized_breakdown import signal_dchi2
 
 L2 = math.log10(2.0)
 KEYS = ("med", "m_true", "m_beyond", "m_double", "m_half")
-
-
-class NetProposal:
-    """The network's posterior for one star, as a proposal living on the exact side's device."""
-
-    def __init__(self, model, feats, dtype, device):
-        self.model, self.feats, self.dtype, self.device = model, feats, dtype, device
-
-    def sample(self, n, gen):
-        s = self.model.sample(self.feats, n)
-        return tuple(s[k][0].to(self.device, self.dtype) for k in ("log10_period", "ecc", "phi_p"))
-
-    def log_prob(self, u, e, phi, chunk=65536):
-        dev = self.feats["mask"].device
-        out = [self.model.log_prob(self.feats, *(x[None, i : i + chunk].to(dev).float() for x in (u, e, phi)))[0]
-               for i in range(0, len(u), chunk)]
-        return torch.cat(out).to(self.device, self.dtype)
 
 
 def hit(med, truth):

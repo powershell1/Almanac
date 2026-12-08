@@ -65,6 +65,13 @@ class PriorConfig:
     ecc_law: str = "uniform"  # or "kipping": Beta(0.867, 3.03), Kipping 2013
     ecc_range: tuple = (0.0, 0.99)
     ecc_beta: tuple = (0.867, 3.03)
+    # Training-only option: this fraction of companions comes from a heavier, closer
+    # range instead, so a network trained as an importance-sampling proposal sees far
+    # more orbits it can actually measure. Posteriors from such a network must be
+    # reweighted to the real prior (almanac.exact / almanac.refine do that).
+    enrich_frac: float = 0.0
+    enrich_m_range: tuple = (JUPITER_MASS_MSUN, 80 * JUPITER_MASS_MSUN)
+    enrich_a_range_au: tuple = (0.3, 30.0)
 
 
 @dataclass
@@ -215,6 +222,10 @@ def simulate(n, bank: TorchScanBank, prior: PriorConfig | None = None, noise: No
     has = torch.rand(n, generator=g, device=dev, dtype=dtype) < prior.p_companion
     m_c = _log_uniform(n, *prior.m_comp_range, g, dev, dtype)
     a_au = _log_uniform(n, *prior.a_range_au, g, dev, dtype)
+    if prior.enrich_frac > 0:
+        pick = torch.rand(n, generator=g, device=dev, dtype=dtype) < prior.enrich_frac
+        m_c = torch.where(pick, _log_uniform(n, *prior.enrich_m_range, g, dev, dtype), m_c)
+        a_au = torch.where(pick, _log_uniform(n, *prior.enrich_a_range_au, g, dev, dtype), a_au)
     # Kepler's law in float64: periods span six decades
     P = orbit.period_from_sma(a_au.double(), (m_host + m_c).double()).to(dtype)
     if prior.ecc_law == "uniform":

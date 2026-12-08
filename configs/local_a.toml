@@ -1,0 +1,32 @@
+# Local CPU prototype (no GPU): a small network, NSL nside-16 bank, cleaned
+# features with the noise scale taken after the orbit. Pair with local_b.toml
+# for an equal-compute comparison.
+banks = ["data/nsl_nside16.npz"]
+batch_size = 256
+steps = 200000
+lr = 3e-4
+warmup = 500
+val_size = 1024
+val_every = 500
+ckpt_minutes = 10
+max_minutes = 150
+log_every = 100
+amp = false
+
+[model]
+d_model = 96
+n_layers = 3
+n_heads = 4
+pgram_bins = 128
+ctx_dim = 192
+flow_transforms = 4
+flow_hidden = 192
+flow_bins = 12
+vm_components = 6
+
+[features]
+n_bins = 128
+oversample = 2.0
+clean = true
+clip_sigma = 5.0
+clean_after_orbit = true
