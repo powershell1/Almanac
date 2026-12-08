@@ -72,12 +72,17 @@ def _one(f, j):
 
 @torch.no_grad()
 def refine(model, feats, data, G=None, prior=None, n_round=4000, rounds=1, k=16, n_out=1000, frac_net=0.75,
-           n_peaks=3, ess_min=100.0, gen=None, device="cpu", dtype=torch.float64, mass=None):
+           n_peaks=3, ess_min=100.0, gen=None, device="cpu", dtype=torch.float64, mass=None,
+           noise_range=(0.7, 2.0), n_noise=13, stop_ess=500.0):
     """Exact-posterior draws for a batch of stars.
 
     feats: the model's features for `data` = (t, psi, f, w, sigma, mask). Host mass: `mass` if given
     (e.g. a catalog value), else from G (apparent mag per star) and the fitted parallax.
-    One retry with 4x the draws if a star's effective sample size is below ess_min.
+    The fitted-blob round is skipped once the effective sample size reaches stop_ess (most stars),
+    and there is one retry with 4x the draws if it ends below ess_min.
+    The noise scale is marginalised: noise = cleaned sigma * k, k log-uniform on noise_range, n_noise
+    grid points (None for the plug-in cleaned sigma). Under heavy tails this is a Gaussian
+    quasi-likelihood with the variance fitted, rather than the median-based scale, which runs small.
     Returns a dict of (B, n_out) draws plus per-star ess, efficiency, log Bayes factor, host mass.
     """
     prior = dataclasses.replace(prior or simulate.PriorConfig(), enrich_frac=0.0)
@@ -92,17 +97,19 @@ def refine(model, feats, data, G=None, prior=None, n_round=4000, rounds=1, k=16,
     periods = periodogram.search_grid(oversample=3.0, dtype=t.dtype, device=t.device)
     peaks = top_peaks(periodogram.periodogram(pj, periods).clamp_min(0), periods, n_peaks)
     gen = gen or torch.Generator(device=device).manual_seed(0)
+    log_k = None if noise_range is None else torch.linspace(*map(math.log, noise_range), n_noise)
 
     keys = ("log10_period", "ecc", "phi_p")
     out = {k_: [] for k_ in keys}
     stats = {k_: [] for k_ in ("ess", "eff", "log_bf", "n_draws")}
     for j in range(t.shape[0]):
-        star = exact.Star(*(x[j].to(device) for x in (t, psi, f, w, sigma, mask)), mass[j], plx[j], prior, dtype)
+        star = exact.Star(*(x[j].to(device) for x in (t, psi, f, w, sigma, mask)), mass[j], plx[j], prior, dtype,
+                          log_k=log_k)
         first = [(NetProposal(model, _one(feats, j), dtype, device), frac_net),
                  (exact.PriorProposal(star), 0.05)]
         first += [(exact.Blob(star, math.log10(float(p)), [1e-4, 1e-3, 1e-2]), (0.95 - frac_net) / n_peaks)
                   for p in peaks[j]]
-        r = exact.importance_sample(star, first, n_round, rounds=rounds, gen=gen, k=k)
+        r = exact.importance_sample(star, first, n_round, rounds=rounds, gen=gen, k=k, stop_ess=stop_ess)
         wts = torch.softmax(r["log_w"], 0)
         ess = float(1.0 / (wts * wts).sum())
         if not ess >= ess_min:
@@ -116,7 +123,7 @@ def refine(model, feats, data, G=None, prior=None, n_round=4000, rounds=1, k=16,
         log_z = torch.logsumexp(r["log_w"], 0) - math.log(n)
         stats["ess"].append(ess)
         stats["eff"].append(ess / n)
-        stats["log_bf"].append(float(log_z) + 0.5 * star.chi2_0)
+        stats["log_bf"].append(float(log_z) - star.log_evidence_none())
         stats["n_draws"].append(n)
     res = {k_: torch.stack(v) for k_, v in out.items()}
     res.update({k_: torch.tensor(v, dtype=torch.float64) for k_, v in stats.items()})

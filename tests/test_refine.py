@@ -40,6 +40,6 @@ def test_refine_fixes_an_untrained_network(setup):
     med = r["log10_period"][0].median()
     assert abs(10 ** (med - b.log10_period[i]) - 1) < 0.02
     assert r["ess"][0] > 50
-    assert r["log_bf"][0] > 10
+    assert r["log_bf"][0] > 5  # with the noise scale free, "no companion, more noise" soaks up some of it
     # no companion: the evidence should mostly say so
     assert (r["log_bf"][1:] < 0).float().mean() >= 0.75

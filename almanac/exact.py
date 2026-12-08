@@ -42,7 +42,9 @@ class Star:
     """One star's epochs, whitened, with the single-star span projected out once."""
 
     def __init__(self, t, psi, f, w, sigma, mask, host_mass, parallax, prior: PriorConfig | None = None,
-                 dtype=torch.float64):
+                 dtype=torch.float64, log_k=None):
+        """log_k: grid of log noise-scale factors to marginalise over (noise = sigma * k, k log-uniform
+        on the grid's range); None means sigma is taken as exact."""
         m = mask.bool()
         self.t, self.psi, self.f = (x[m].to(dtype) for x in (t, psi, f))
         self.inv = 1.0 / sigma[m].to(dtype)
@@ -51,6 +53,9 @@ class Star:
         ww = w[m].to(dtype) * self.inv
         self.r = ww - self.Q @ (self.Q.T @ ww)
         self.chi2_0 = float(self.r @ self.r)
+        self.n = int(m.sum())
+        self.log_k = torch.zeros(1, dtype=dtype) if log_k is None else torch.as_tensor(log_k, dtype=dtype)
+        self.log_k = self.log_k.to(self.t.device)
         self.M, self.plx = float(host_mass), float(parallax)
         p = prior or PriorConfig()
         self.ln_m = tuple(math.log(x) for x in p.m_comp_range)
@@ -152,18 +157,32 @@ class Star:
         dchi2 = (c * ti_hat).sum(-1)
         logdet = 2.0 * torch.log(L.diagonal(dim1=-2, dim2=-1)).sum(-1)
 
+        # One set of draws for every noise scale k: the Gaussian half is ti_hat + k L^-T z, the prior half is shared.
+        # With noise sigma * k: chi2 / k^2, the likelihood's normaliser k^-n, the flat single-star terms k^5,
+        # and the Thiele-Innes Gaussian's covariance k^2 G^-1.
         half = k // 2
         z = torch.randn(u.shape[0], 4, half, generator=gen, device=self.device, dtype=self.dtype)
-        ti_g = ti_hat[:, None] + torch.linalg.solve_triangular(L.transpose(-1, -2), z, upper=True).transpose(-1, -2)
-        ti = torch.cat([ti_g, self.ti_sample_prior(u, k - half, gen)], 1)
-        d = ti - ti_hat[:, None]
-        q = ((d @ L) ** 2).sum(-1)  # d^T L L^T d
-        lr = self.ti_log_prior(u[:, None], ti)
-        lN = -0.5 * q + 0.5 * logdet[:, None] - LOG_4PI2
-        num = -0.5 * q + lr
-        den = math.log(0.5) + torch.logaddexp(lN, lr)
-        ratio = torch.where(torch.isfinite(num), num - den, torch.full_like(num, -math.inf))
-        return -0.5 * (self.chi2_0 - dchi2) + _logmeanexp(ratio, 1)
+        step = torch.linalg.solve_triangular(L.transpose(-1, -2), z, upper=True).transpose(-1, -2)
+        ti_p = self.ti_sample_prior(u, k - half, gen)
+        lr_p = self.ti_log_prior(u[:, None], ti_p)
+        q_p = (((ti_p - ti_hat[:, None]) @ L) ** 2).sum(-1)
+        q_g = ((step @ L) ** 2).sum(-1)
+        out = []
+        for lk in self.log_k.tolist():
+            k2 = math.exp(2 * lk)
+            lr = torch.cat([self.ti_log_prior(u[:, None], ti_hat[:, None] + math.exp(lk) * step), lr_p], 1)
+            q = torch.cat([q_g, q_p / k2], 1)  # q_g is already in units of this k's covariance
+            lN = -0.5 * q + 0.5 * logdet[:, None] - 4 * lk - LOG_4PI2
+            num = -0.5 * q + lr
+            den = math.log(0.5) + torch.logaddexp(lN, lr)
+            ratio = torch.where(torch.isfinite(num), num - den, torch.full_like(num, -math.inf))
+            out.append((5 - self.n) * lk - 0.5 * (self.chi2_0 - dchi2) / k2 + _logmeanexp(ratio, 1))
+        return _logmeanexp(torch.stack(out, -1), -1)
+
+    def log_evidence_none(self):
+        """log p(w | no companion), with the same constants as log_likelihood."""
+        lk = self.log_k
+        return float(_logmeanexp((5 - self.n) * lk - 0.5 * self.chi2_0 / torch.exp(2 * lk), 0))
 
     def log_target(self, u, e, phi, gen, k=32):
         lp = self.log_prior(u, e, phi)
@@ -312,8 +331,9 @@ class Mixture:
         return torch.logsumexp(torch.stack(parts), 0)
 
 
-def importance_sample(star: Star, first, n_round, rounds=2, gen=None, k=32):
-    """Draw from `first` [(proposal, fraction)], then `rounds` rounds of fitted blobs.
+def importance_sample(star: Star, first, n_round, rounds=2, gen=None, k=32, stop_ess=None):
+    """Draw from `first` [(proposal, fraction)], then up to `rounds` rounds of fitted blobs
+    (none once the effective sample size reaches stop_ess).
 
     Returns a dict: u, e, phi, log_target, log_w (self-normalise it), src (which
     proposal each draw came from, indexing mix.comps) and the mixture itself.
@@ -338,6 +358,10 @@ def importance_sample(star: Star, first, n_round, rounds=2, gen=None, k=32):
     draw(first)
     for _ in range(rounds):
         r = result()
+        if stop_ess is not None:
+            w = torch.softmax(r["log_w"], 0)
+            if float(1.0 / (w * w).sum()) >= stop_ess:
+                break
         blobs = fit_blobs(r["u"], r["e"], r["phi"], r["log_w"], gen)
         if not blobs:
             break

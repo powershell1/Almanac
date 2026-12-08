@@ -85,3 +85,23 @@ def test_exact_posterior_finds_an_obvious_orbit(strong):
     assert abs(10 ** (s["med"] - lp) - 1) < 0.02
     assert s["m_beyond"] < 0.01 and 10**lp < DR4_BASELINE_DAYS
     assert s["ess"] > 50
+
+
+def test_noise_scale_marginal(strong):
+    """With sigma reported at half its true value, the noise-scale grid finds k ~ 2 and the orbit survives."""
+    star, lp, e0, phi0 = strong
+    s1 = exact.Star(star.t, star.psi, star.f, star.r * 0 + 1, 1.0 / star.inv, torch.ones_like(star.t, dtype=torch.bool),
+                    star.M, star.plx)
+    assert abs(s1.log_evidence_none() + 0.5 * s1.chi2_0) < 1e-9  # no grid: sigma taken as exact
+    g = torch.Generator().manual_seed(6)
+    noise = torch.randn(star.t.shape, generator=g, dtype=torch.float64) / star.inv
+    w = noise * 2.0  # true noise twice the reported sigma
+    grid = torch.linspace(math.log(0.5), math.log(4.0), 25)
+    s2 = exact.Star(star.t, star.psi, star.f, w, 1.0 / star.inv, torch.ones_like(star.t, dtype=torch.bool),
+                    star.M, star.plx, log_k=grid)
+    per_k = (5 - s2.n) * grid - 0.5 * s2.chi2_0 / torch.exp(2 * grid)
+    assert abs(math.exp(float(grid[per_k.argmax()])) - 2.0) < 0.35
+    # and a likelihood with the grid stays finite where the plain one is
+    u = torch.tensor([lp], dtype=torch.float64)
+    assert torch.isfinite(s2.log_likelihood(u, torch.tensor([e0], dtype=torch.float64),
+                                            torch.tensor([phi0], dtype=torch.float64), g)).all()
