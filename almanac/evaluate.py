@@ -96,8 +96,10 @@ def _sync(device):
 class Scorer:
     """Posterior draws + periodogram baseline for batches of stars, collected for a report."""
 
-    def __init__(self, model, featurize, loc_cfg, n_draws, device, seed):
+    def __init__(self, model, featurize, loc_cfg, n_draws, device, seed, refine_opts=None):
         self.model, self.featurize, self.n_draws = model, featurize, n_draws
+        # dict of almanac.refine.refine options: companions' draws get importance-sampled to the exact posterior
+        self.refine_opts = refine_opts
         self.rule = {k: v for k, v in loc_cfg.items() if k in RULE_KEYS}
         # "dchi2": best raw dchi2 on the reported sigma; "robust_f": see robust_periodogram
         self.statistic = loc_cfg.get("statistic", "dchi2")
@@ -108,7 +110,7 @@ class Scorer:
         self.periods = periodogram.search_grid(oversample=5.0, dtype=torch.float32, device=device)
         self.gen = torch.Generator(device=device).manual_seed(20_000 + seed)
         self.keep = {k: [] for k in ("logp", "e", "phi", "true_logp", "true_e", "true_phi", "has", "p_comp",
-                                     "localized", "p_best", "snr", "topup")}
+                                     "localized", "p_best", "snr", "topup", "ess")}
         self.seconds, self.n = 0.0, 0
 
     @torch.no_grad()
@@ -175,14 +177,31 @@ class Scorer:
         return int((torch.cat(self.keep["has"]) & torch.cat(self.keep["localized"])).sum())
 
     @torch.no_grad()
-    def add(self, data, has, true_logp, true_e, true_phi, snr, topup=False, loc=None):
-        """topup=True: extra localized systems, used only for the localized-class numbers."""
+    def add(self, data, has, true_logp, true_e, true_phi, snr, topup=False, loc=None, G=None):
+        """topup=True: extra localized systems, used only for the localized-class numbers.
+
+        With refine_opts set, G (apparent mag per star) is needed for the host mass.
+        """
         _sync(self.device)
         t0 = time.time()
         feats = self.featurize(*data)
         post = posterior.posterior(self.model, feats, data, n_samples=self.n_draws, generator=self.gen, linear_chunk=16)
-        _sync(self.device)
         n = data[0].shape[0]
+        ess = torch.full((n,), math.nan)
+        if self.refine_opts is not None:
+            from . import refine
+
+            # only companions: the (P, e, phi_p) draws of companion-free stars enter no metric
+            idx = torch.nonzero(torch.as_tensor(has, device=data[0].device)).squeeze(1)
+            if idx.numel():
+                sub = tuple(x[idx] for x in data)
+                fsub = {k: (v[idx] if torch.is_tensor(v) else v) for k, v in feats.items()}
+                r = refine.refine(self.model, fsub, sub, torch.as_tensor(G, device=data[0].device)[idx],
+                                  n_out=self.n_draws, **self.refine_opts)
+                for key in ("log10_period", "ecc", "phi_p"):
+                    post[key][idx] = r[key].to(post[key].device, post[key].dtype)
+                ess[idx.cpu()] = r["ess"].float()
+        _sync(self.device)
         if not topup:
             self.seconds += time.time() - t0
             self.n += n
@@ -190,7 +209,7 @@ class Scorer:
         for key, v in (("logp", post["log10_period"]), ("e", post["ecc"]), ("phi", post["phi_p"]),
                        ("true_logp", true_logp), ("true_e", true_e), ("true_phi", true_phi), ("has", has),
                        ("p_comp", post["p_companion"]), ("localized", loc), ("p_best", p_best), ("snr", snr),
-                       ("topup", torch.full((n,), topup))):
+                       ("topup", torch.full((n,), topup)), ("ess", ess)):
             v = torch.as_tensor(v)
             self.keep[key].append(v.cpu() if v.dtype == torch.bool else v.float().cpu())
 
@@ -225,6 +244,12 @@ class Scorer:
             lc["coverage_all_params"] = calibration.orbit_summary(L["logp"], L["e"], L["phi"], L["true_logp"],
                                                                   L["true_e"], L["true_phi"])
         out["localized"] = lc
+        if self.refine_opts is not None:
+            e = allk["ess"][~torch.isnan(allk["ess"])]
+            if len(e):
+                out["refine"] = dict(ess_median=float(e.median()), ess_min=float(e.min()),
+                                     frac_ess_below_100=float((e < 100).float().mean()),
+                                     options={k: v for k, v in self.refine_opts.items() if k != "prior"})
         if "periodogram_within_20pct" in lc:   # kept under the old names too
             out["periodogram_within_20pct_localized"] = lc["periodogram_within_20pct"]
             out["killtest"]["period_within_20pct_localized_main_draw_only"] = out["killtest"]["period_within_20pct_localized"]
@@ -320,7 +345,7 @@ def epochalypse_rule(th, scorer, root, nulls, device, chunk=256, n_null=None, st
 
 @torch.no_grad()
 def run(ckpt, thresholds, n_companion=10000, n_none=10000, n_draws=1000, seed=0, device=None, chunk=256,
-        n_localized=None, localized_pool_max=None, n_null=None):
+        n_localized=None, localized_pool_max=None, n_null=None, refine_opts=None):
     """Held-out sky regions of our own simulator.
 
     After the main draw, more companions come from the same held-out prior
@@ -328,7 +353,9 @@ def run(ckpt, thresholds, n_companion=10000, n_none=10000, n_draws=1000, seed=0,
     """
     device, model, cfg, th = _setup(ckpt, thresholds, device)
     sim = Simulator(cfg, device)
-    scorer = Scorer(model, sim.featurize, th["localized_class"], n_draws, device, seed)
+    if refine_opts is not None:
+        refine_opts = dict(refine_opts, prior=cfg.prior)
+    scorer = Scorer(model, sim.featurize, th["localized_class"], n_draws, device, seed, refine_opts)
     rule = own_sims_rule(th, scorer, sim, n_null, chunk=4 * chunk)
     gen = torch.Generator(device=device).manual_seed(10_000 + seed)
     got_comp = got_none = 0
@@ -341,7 +368,7 @@ def run(ckpt, thresholds, n_companion=10000, n_none=10000, n_draws=1000, seed=0,
             continue
         data = tuple(x[sel] for x in (b.t, b.psi, b.f, b.w, b.sigma, b.mask))
         snr = b.meta["a0_mas"][sel] / b.sigma[sel, 0] * b.mask[sel].sum(1).float().sqrt()
-        scorer.add(data, b.has_companion[sel], b.log10_period[sel], b.ecc[sel], b.phi_p[sel], snr)
+        scorer.add(data, b.has_companion[sel], b.log10_period[sel], b.ecc[sel], b.phi_p[sel], snr, G=b.meta["G"][sel])
         got_comp += len(ic)
         got_none += len(inn)
     want = _test_set(th, "own_sims_localized_min", n_localized)
@@ -359,7 +386,7 @@ def run(ckpt, thresholds, n_companion=10000, n_none=10000, n_draws=1000, seed=0,
         sel = ic[keep]
         snr = b.meta["a0_mas"][sel] / b.sigma[sel, 0] * b.mask[sel].sum(1).float().sqrt()
         scorer.add(tuple(x[keep] for x in data), b.has_companion[sel], b.log10_period[sel], b.ecc[sel],
-                   b.phi_p[sel], snr, topup=True, loc=(loc[keep], p_best[keep]))
+                   b.phi_p[sel], snr, topup=True, loc=(loc[keep], p_best[keep]), G=b.meta["G"][sel])
         have += len(keep)
     return scorer.report(th, dict(test_set="own_sims_heldout_sky", localized_topup_pool=drawn, localized_rule=rule))
 
@@ -480,14 +507,21 @@ def main(argv=None):
     ap.add_argument("--localized-pool-max", type=int, help="most extra companions drawn while topping up")
     ap.add_argument("--n-null", type=int, help="null systems for the threshold (default: thresholds file)")
     ap.add_argument("--device")
+    ap.add_argument("--refine", action="store_true", help="importance-sample companions to the exact posterior")
+    ap.add_argument("--refine-round", type=int, default=4000, help="draws per refinement round")
+    ap.add_argument("--refine-inner", type=int, default=16, help="draws for the Thiele-Innes integral")
     a = ap.parse_args(argv)
+    ropts = dict(n_round=a.refine_round, k=a.refine_inner) if a.refine else None
     if a.epochalypse:
+        if ropts is not None:
+            raise SystemExit("--refine on Epochalypse needs host G or mass from their tables; not wired yet")
         res = run_epochalypse(a.ckpt, a.epochalypse, a.thresholds, a.subset, a.n_companion, a.n_none, a.draws,
                               a.seed, a.device, n_localized=a.n_localized, localized_pool_max=a.localized_pool_max,
                               n_null=a.n_null)
     else:
         res = run(a.ckpt, a.thresholds, a.n_companion, a.n_none, a.draws, a.seed, a.device,
-                  n_localized=a.n_localized, localized_pool_max=a.localized_pool_max, n_null=a.n_null)
+                  n_localized=a.n_localized, localized_pool_max=a.localized_pool_max, n_null=a.n_null,
+                  refine_opts=ropts)
     txt = json.dumps(_jsonable(res), indent=1)
     print(txt)
     if a.out:
