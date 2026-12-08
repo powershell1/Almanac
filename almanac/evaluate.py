@@ -353,6 +353,8 @@ def run(ckpt, thresholds, n_companion=10000, n_none=10000, n_draws=1000, seed=0,
     until the localized class has n_localized members (or the pool runs out).
     """
     device, model, cfg, th = _setup(ckpt, thresholds, device)
+    # a network trained on an enriched prior is still tested on stars from the real one
+    cfg.prior = dataclasses.replace(cfg.prior, enrich_frac=0.0)
     sim = Simulator(cfg, device)
     if refine_opts is not None:
         refine_opts = dict(refine_opts, prior=cfg.prior)

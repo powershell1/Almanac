@@ -11,6 +11,7 @@ Two sets from the validation sky, all noise types:
 """
 
 import argparse
+import dataclasses
 import math
 import time
 
@@ -112,6 +113,7 @@ def main():
     model, cfg, _ = load_model(a.ckpt, "cpu")
     if a.bank:
         cfg.banks, cfg.bank_weights = [a.bank], [1.0]
+    cfg.prior = dataclasses.replace(cfg.prior, enrich_frac=0.0)  # test stars come from the real prior
     sim = Simulator(cfg, "cpu")
     periods = periodogram.search_grid(oversample=5.0, dtype=torch.float32)
     out = {}

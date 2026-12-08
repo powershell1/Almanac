@@ -85,7 +85,9 @@ def refine(model, feats, data, G=None, prior=None, n_round=4000, rounds=1, k=16,
     sigma = feats.get("sigma", sigma)
     mask = feats["mask"]
     pj = periodogram.Projector(t, psi, f, w, sigma, mask)
-    plx = pj.single_star_solution()[0][:, 4]
+    # shortcut: the orbit-size prior takes the fitted parallax as exact and floors it at 0.1 mas, so a
+    # faint star's negative fit doesn't zero out every weight; marginalise the distance if that ever matters
+    plx = pj.single_star_solution()[0][:, 4].clamp_min(0.1)
     mass = host_mass(G.to(plx.dtype), plx) if mass is None else torch.as_tensor(mass, dtype=plx.dtype, device=plx.device)
     periods = periodogram.search_grid(oversample=3.0, dtype=t.dtype, device=t.device)
     peaks = top_peaks(periodogram.periodogram(pj, periods).clamp_min(0), periods, n_peaks)
