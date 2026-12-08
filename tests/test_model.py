@@ -107,3 +107,32 @@ def test_clean_model_round_trip_and_posterior(tmp_path):
         assert torch.allclose(model.context(feats), loaded.context(feats))
     post = posterior.posterior(loaded, feats, data, n_samples=8)
     assert post["beta"].shape == (6, 8, 9) and torch.isfinite(post["beta"]).all()
+
+
+def test_noise_scale_ignores_a_strong_orbit():
+    """On exactly-Gaussian noise the right scale is 1. The single-star residuals call a strong orbit noise."""
+    import math
+
+    from almanac import periodogram
+    from almanac.orbit import DR4_BASELINE_DAYS
+
+    bank = ScanBank.from_nsl(nside=2, seed=0).to_torch()
+    g = torch.Generator().manual_seed(5)
+    b = simulate.simulate(12000, bank, noise=simulate.NoiseConfig(weights=(1.0, 0, 0, 0)), generator=g)
+    snr = b.meta["a0_mas"] / b.sigma[:, 0]
+    sel = torch.nonzero(b.has_companion & (b.log10_period < math.log10(0.7 * DR4_BASELINE_DAYS))
+                        & (snr > 3) & (b.ecc < 0.5)).squeeze(1)[:30]
+    data = [x[sel] for x in (b.t, b.psi, b.f, b.w, b.sigma, b.mask)]
+    _, _, s_old, _ = features.clean_inputs(*data)
+    periods = periodogram.search_grid(oversample=3.0, dtype=torch.float32)
+    _, keep, s_new, _, d = features.clean_after_orbit(*data, periods)
+    assert len(sel) >= 20
+    assert float(s_old.median()) > 1.5
+    assert abs(float(s_new.median()) - 1) < 0.15
+    assert bool(keep.sum(-1).eq(data[5].sum(-1)).float().mean() > 0.9)
+    # with no companion it's the old cleaning, except where noise alone makes a peak with F >= 8 (~8%)
+    b0 = simulate.simulate(200, bank, prior=simulate.PriorConfig(p_companion=0.0), generator=g)
+    data0 = [x for x in (b0.t, b0.psi, b0.f, b0.w, b0.sigma, b0.mask)]
+    _, _, s0, _ = features.clean_inputs(*data0)
+    _, _, s1, _, _ = features.clean_after_orbit(*data0, periods)
+    assert (s0 == s1).float().mean() > 0.85
