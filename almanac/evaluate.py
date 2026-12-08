@@ -177,10 +177,10 @@ class Scorer:
         return int((torch.cat(self.keep["has"]) & torch.cat(self.keep["localized"])).sum())
 
     @torch.no_grad()
-    def add(self, data, has, true_logp, true_e, true_phi, snr, topup=False, loc=None, G=None):
+    def add(self, data, has, true_logp, true_e, true_phi, snr, topup=False, loc=None, G=None, mass=None):
         """topup=True: extra localized systems, used only for the localized-class numbers.
 
-        With refine_opts set, G (apparent mag per star) is needed for the host mass.
+        With refine_opts set, the host mass is needed: `mass` per star, or G to derive it.
         """
         _sync(self.device)
         t0 = time.time()
@@ -196,8 +196,9 @@ class Scorer:
             if idx.numel():
                 sub = tuple(x[idx] for x in data)
                 fsub = {k: (v[idx] if torch.is_tensor(v) else v) for k, v in feats.items()}
-                r = refine.refine(self.model, fsub, sub, torch.as_tensor(G, device=data[0].device)[idx],
-                                  n_out=self.n_draws, **self.refine_opts)
+                pick = lambda x: None if x is None else torch.as_tensor(x, device=data[0].device)[idx]
+                r = refine.refine(self.model, fsub, sub, pick(G), mass=pick(mass), n_out=self.n_draws,
+                                  **self.refine_opts)
                 for key in ("log10_period", "ecc", "phi_p"):
                     post[key][idx] = r[key].to(post[key].device, post[key].dtype)
                 ess[idx.cpu()] = r["ess"].float()
@@ -414,7 +415,8 @@ def epochalypse_draws(root, subset="random", n_companion=10000, n_none=10000, se
 
 @torch.no_grad()
 def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, n_none=10000, n_draws=1000,
-                    seed=0, device=None, chunk=256, n_localized=None, localized_pool_max=None, n_null=None):
+                    seed=0, device=None, chunk=256, n_localized=None, localized_pool_max=None, n_null=None,
+                    refine_opts=None):
     """Epochalypse one-companion systems (random or high-SNR) plus companion-free ones.
 
     With subset="random" the localized class is topped up from more random
@@ -425,7 +427,10 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
 
     device, model, cfg, th = _setup(ckpt, thresholds, device)
     featurize = Featurizer(cfg.features, device=device)
-    scorer = Scorer(model, featurize, th["localized_class"], n_draws, device, seed)
+    if refine_opts is not None:
+        # their hosts' masses come from photometry (mass_st_msun), as a real catalog's would
+        refine_opts = dict(refine_opts, prior=cfg.prior)
+    scorer = Scorer(model, featurize, th["localized_class"], n_draws, device, seed, refine_opts)
     t1, pool, t0, nulls = epochalypse_draws(root, subset, n_companion, n_none, seed)
     rule = epochalypse_rule(th, scorer, root, nulls, device, chunk, n_null)
     for pop, tab in (("1_companion", t1), ("0_companion", t0)):
@@ -438,6 +443,9 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
             snr = tab["snr_total_1"].to_numpy(dtype=float).copy()
         else:
             logp = e = phi = snr = np.zeros(len(tab))
+        mass = tab["mass_st_msun"].to_numpy(dtype=float) if "mass_st_msun" in tab else None
+        if refine_opts is not None and pop == "1_companion" and mass is None:
+            raise SystemExit("--refine needs mass_st_msun in the truth table")
         ids = list(tab["system_id"])
         for i in range(0, len(ids), chunk):
             data = epochs.batch(ids[i : i + chunk], device=device)
@@ -445,7 +453,7 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
             has = torch.full((n,), pop == "1_companion")
             sl = slice(i, i + n)
             scorer.add(data, has, torch.as_tensor(logp[sl]), torch.as_tensor(e[sl]), torch.as_tensor(phi[sl]),
-                       torch.as_tensor(snr[sl]))
+                       torch.as_tensor(snr[sl]), mass=None if mass is None else torch.as_tensor(mass[sl]))
         _log(f"main draw: {pop} {len(ids)} systems")
 
     want = _test_set(th, "epochalypse_localized_min", n_localized) if subset == "random" else 0
@@ -467,6 +475,7 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
                 continue
             logp, e, phi = ep.orbit_truth(tab)
             snr = tab["snr_total_1"].to_numpy(dtype=float).copy()
+            mass = tab["mass_st_msun"].to_numpy(dtype=float) if "mass_st_msun" in tab else None
             data = epochs.batch(list(tab["system_id"]), device=device)
             loc, p_best = scorer.localized(data)
             keep = torch.nonzero(loc).squeeze(1)[: want - have]
@@ -475,7 +484,8 @@ def run_epochalypse(ckpt, root, thresholds, subset="random", n_companion=10000, 
             j = keep.cpu().numpy()
             scorer.add(tuple(x[keep] for x in data), torch.ones(len(j), dtype=torch.bool),
                        torch.as_tensor(logp[j]), torch.as_tensor(e[j]), torch.as_tensor(phi[j]),
-                       torch.as_tensor(snr[j]), topup=True, loc=(loc[keep], p_best[keep]))
+                       torch.as_tensor(snr[j]), topup=True, loc=(loc[keep], p_best[keep]),
+                       mass=None if mass is None else torch.as_tensor(mass[j]))
             have += len(j)
         _log(f"top-up: localized {have}/{want}, pool drawn {drawn}")
     return scorer.report(th, dict(test_set=f"epochalypse_{subset}", localized_topup_pool=drawn, localized_rule=rule),
@@ -513,11 +523,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     ropts = dict(n_round=a.refine_round, k=a.refine_inner) if a.refine else None
     if a.epochalypse:
-        if ropts is not None:
-            raise SystemExit("--refine on Epochalypse needs host G or mass from their tables; not wired yet")
         res = run_epochalypse(a.ckpt, a.epochalypse, a.thresholds, a.subset, a.n_companion, a.n_none, a.draws,
                               a.seed, a.device, n_localized=a.n_localized, localized_pool_max=a.localized_pool_max,
-                              n_null=a.n_null)
+                              n_null=a.n_null, refine_opts=ropts)
     else:
         res = run(a.ckpt, a.thresholds, a.n_companion, a.n_none, a.draws, a.seed, a.device,
                   n_localized=a.n_localized, localized_pool_max=a.localized_pool_max, n_null=a.n_null,

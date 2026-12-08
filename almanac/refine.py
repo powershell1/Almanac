@@ -71,11 +71,12 @@ def _one(f, j):
 
 
 @torch.no_grad()
-def refine(model, feats, data, G, prior=None, n_round=4000, rounds=1, k=16, n_out=1000, frac_net=0.75,
-           n_peaks=3, ess_min=100.0, gen=None, device="cpu", dtype=torch.float64):
+def refine(model, feats, data, G=None, prior=None, n_round=4000, rounds=1, k=16, n_out=1000, frac_net=0.75,
+           n_peaks=3, ess_min=100.0, gen=None, device="cpu", dtype=torch.float64, mass=None):
     """Exact-posterior draws for a batch of stars.
 
-    feats: the model's features for `data` = (t, psi, f, w, sigma, mask); G: apparent mag per star.
+    feats: the model's features for `data` = (t, psi, f, w, sigma, mask). Host mass: `mass` if given
+    (e.g. a catalog value), else from G (apparent mag per star) and the fitted parallax.
     One retry with 4x the draws if a star's effective sample size is below ess_min.
     Returns a dict of (B, n_out) draws plus per-star ess, efficiency, log Bayes factor, host mass.
     """
@@ -85,7 +86,7 @@ def refine(model, feats, data, G, prior=None, n_round=4000, rounds=1, k=16, n_ou
     mask = feats["mask"]
     pj = periodogram.Projector(t, psi, f, w, sigma, mask)
     plx = pj.single_star_solution()[0][:, 4]
-    mass = host_mass(G.to(plx.dtype), plx)
+    mass = host_mass(G.to(plx.dtype), plx) if mass is None else torch.as_tensor(mass, dtype=plx.dtype, device=plx.device)
     periods = periodogram.search_grid(oversample=3.0, dtype=t.dtype, device=t.device)
     peaks = top_peaks(periodogram.periodogram(pj, periods).clamp_min(0), periods, n_peaks)
     gen = gen or torch.Generator(device=device).manual_seed(0)

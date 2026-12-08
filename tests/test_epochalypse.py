@@ -28,7 +28,7 @@ def fake_catalog(tmp_path_factory):
             parallax_factor_al=b.f[i][m].numpy(), scan_pos_angle=b.psi[i][m].numpy())).iloc[::-1])
         truth.append(dict(system_id=sid, n_planets=1, period_1=10 ** b.log10_period[i].item() / DAYS_PER_YEAR,
                           ecc_1=b.ecc[i].item(), M_anom_1=math.degrees(-b.phi_p[i].item()) % 360.0,
-                          snr_total_1=float(i)))
+                          snr_total_1=float(i), mass_st_msun=b.meta["host_mass"][i].item()))
     d = root / "data" / "simulated_astrometry" / "1_companion"
     d.mkdir(parents=True)
     pd.concat(rows[:6]).to_parquet(d / "epochs_rank00000_of_00002.parquet")
@@ -111,6 +111,11 @@ def test_evaluate_runs_on_epochalypse_layout(fake_catalog, tmp_path):
                                    chunk=5)
     assert out["localized_rule"]["source"] == "epochalypse calibration.json"
     assert out["localized_rule"]["threshold"] == 88.4
+
+    # refined: companions importance-sampled, host mass from their table
+    out = evaluate.run_epochalypse(tmp_path / "m.pt", root, "configs/v4_registration.toml", n_companion=3, n_none=2,
+                                   n_draws=50, device="cpu", chunk=5, refine_opts=dict(n_round=300, k=8))
+    assert out["refine"]["ess_median"] > 1 and "coverage_0.5" in out["checks"]
 
 
 def test_localized_topup_keeps_main_draw_separate(fake_catalog, tmp_path, monkeypatch):

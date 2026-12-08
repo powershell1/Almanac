@@ -30,7 +30,8 @@ EPOCH_COLUMNS = ["system_id", "obs_time_tcb", "centroid_pos_al", "centroid_pos_e
                  "scan_pos_angle"]
 
 
-TRUTH_COLUMNS = ["system_id", "n_planets", "period_1", "ecc_1", "M_anom_1", "snr_total_1", "snr_total_2"]
+TRUTH_COLUMNS = ["system_id", "n_planets", "period_1", "ecc_1", "M_anom_1", "snr_total_1", "snr_total_2",
+                 "mass_st_msun"]
 
 
 def truths(path, columns=None):
