@@ -1,0 +1,111 @@
+# Registration for method v4: network posterior as an importance-sampling
+# proposal, reweighted to the exact posterior (almanac/refine.py,
+# almanac/exact.py; evaluate.py --refine). Written 2026-12-08, after the v3 kill
+# test (abandon triggered, results/killtest_v3_epochalypse.md) and the exact
+# posterior check, and BEFORE any v4 number exists, local or Kaggle.
+#
+# The pass bar is the brief's Tier 1 target table (section 4.3), stricter than
+# the kill test: coverage within +-5 points at 50, 68 and 95%; period within
+# 20% for >= 90% of the localized class; >= 90% beyond-baseline 95% coverage;
+# <= 3.6 s per source. Test sets and the localized rule (revision 1, robust F,
+# 0.5% peak FAP) are the kill test's, copied below unchanged. Stars whose
+# effective sample size stays below 100 after the retry are scored as they are,
+# never dropped; their fraction is reported.
+#
+# Local CPU prototypes on our own sims are development runs and don't count.
+# What counts: Epochalypse random + high-SNR, two seeds, as in the kill test.
+
+[meta]
+registered = 2026-12-08
+method = "v4: network proposal + exact importance sampling"
+primary_parameter = "log10_period"
+posterior_draws = 1000
+seeds = [0, 1, 2]
+bootstrap_ci = 0.95
+
+[test_sets]
+# own simulations: sky regions never used in training (ScanBank.sky_split)
+own_sims_companion = 10000
+own_sims_no_companion = 10000
+# Epochalypse, split by source_id and HEALPix region, never seen in training.
+# Amended 2026-12-06, before any Epochalypse evaluation: their high-SNR flag
+# is a cut on the injected truth (SNR_tot >= 5 for every companion), and a cut
+# on the truth biases coverage even for an exact posterior. So the coverage
+# thresholds are judged on a random draw from the unselected one-companion
+# population. The high-SNR subset is used for the accuracy thresholds and its
+# coverage is reported, not judged.
+epochalypse_companion_random = 10000
+epochalypse_companion_high_snr = 10000
+epochalypse_no_companion = 10000
+# Amended 2026-12-06, again before any kill-test number was read: under the
+# Epochalypse prior only ~2.6% of companions have a true dchi2 above 25, so a
+# random draw is ~97% systems whose posterior is just the prior, and coverage
+# over all of them passes even for a model that ignores the data. And 10000
+# random companions hold only ~100 localized ones. So the localized class is
+# topped up to at least this many by drawing more systems from the same
+# unselected population and keeping the ones the rule (a function of the data,
+# never the truth) calls localized. Selecting on the data leaves an exact
+# posterior's coverage exact, so coverage on this set is judged too.
+own_sims_localized_min = 2000
+own_sims_localized_pool_max = 1000000      # companions drawn while topping up
+epochalypse_localized_min = 2000           # topped up from the random population only
+epochalypse_localized_pool_max = 400000
+
+[localized_class]
+# Localized = the best periodogram peak is a detection, its period is shorter
+# than the DR4 baseline, and no other peak outside +-5% in period comes within
+# 10 of it.
+#
+# Revision 1 of this rule, 2026-12-06. Registered after the own-sim numbers
+# for the version #2 checkpoints were read, and before anything was rescored.
+# (Corrected wording: the plan's single allowed revision is an architecture
+# revision, tied to the coverage abandon test. That one is
+# configs/killtest_v3_train.toml, not this rule change.)
+# Why: the original detection test was dchi2 >= 50 on the reported sigma. Under
+# the noise mixture most of what passed was junk: ~76% were outlier sims,
+# ~79% had a true orbit dchi2 below 25, and nothing can recover their period.
+# What we checked before choosing (simulator and periodogram only, no model):
+# a null-calibrated threshold on the same raw dchi2 does not fix it. The
+# outlier sims set the 0.5% null tail (dchi2 ~ 370), and ~66% of that class
+# is still junk. The robust score below leaves ~5% junk.
+# Caveat: we picked this score after seeing the model's accuracy split by true
+# signal strength (post-hoc breakdown, scripts/localized_breakdown.py).
+#
+# Robust score: drop points more than clip_sigma robust sigma (1.4826 x median
+# |z| of the whitened single-star residuals) from the single-star fit, rescale
+# sigma by that robust sigma, and rerun the circular periodogram on what is
+# left. The best peak's score is
+#     F = (dchi2 / 4) / (chi2 left after that orbit / (n_kept - 9)),
+# which doesn't care how wrong the reported sigma is overall. The rival test
+# uses this cleaned periodogram, and so does the periodogram baseline.
+# Threshold: the F that the best peak of a companion-free system exceeds with
+# probability peak_fap. On our sims those null systems come from the same
+# simulator (same held-out scan bank, same noise mixture). On Epochalypse they
+# are their own companion-free systems, kept apart from the test draw.
+# peak_fap = 0.005 is Epochalypse's share for the orbit peak: they give 1% of
+# false alarms to detection and split it evenly with the acceleration test
+# (calibration.json: realized_fp_peak = 0.005).
+# The class is rarer this way (~0.14% of companions in the check), so the
+# 1M-companion pool above should give ~1,400 systems, short of 2,000. The
+# pool limit stays as registered. Everything else in this file is unchanged.
+statistic = "robust_f"
+clip_sigma = 5.0
+peak_fap = 0.005
+fap_null_systems = 200000
+max_period_over_baseline = 1.0
+rival_window = 0.05
+rival_margin = 10.0
+
+[continue_if]
+# all must hold
+coverage_levels = [0.5, 0.68, 0.95]
+coverage_max_abs_error = 0.05
+coverage_localized_max_abs_error = 0.05   # added with the top-up above, same levels
+period_within_20pct_localized_min = 0.90
+beyond_baseline_coverage_95_min = 0.90
+seconds_per_source_max = 3.6   # Kaggle T4, batched, features + flow + 9x9 solves
+
+[abandon_if]
+# either one is enough
+coverage_max_abs_error_after_one_revision = 0.10
+localized_deficit_vs_periodogram = 0.05
